@@ -7,6 +7,7 @@ erased, and sequence numbers start again at 1 with it.
 """
 
 import json
+import re
 import sqlite3
 import time
 from collections.abc import Iterator
@@ -120,11 +121,9 @@ class Store:
         When this returns, the record is on disk and may be acknowledged.
         """
         body = _parse(payload)
-        try:
-            key = (device, stream, str(body["log"]), int(body["seq"]))
-            boot, up_ms = int(body["boot"]), int(body["up_ms"])
-        except (KeyError, TypeError, ValueError) as error:
-            raise InvalidRecord(f"incomplete record: {error!r}") from error
+        _check_content(stream, body)
+        key = (device, stream, _log_id(body), _integer(body, "seq"))
+        boot, up_ms = _integer(body, "boot"), _integer(body, "up_ms", 2**42)
         text = json.dumps(body, sort_keys=True)
         now = time.time()
         with self._db:
@@ -166,20 +165,13 @@ class Store:
     def update_status(self, device: str, payload: bytes) -> None:
         """Remembers which sequence numbers a device still holds."""
         body = _parse(payload)
-        try:
-            rows = [
-                (
-                    device,
-                    stream,
-                    str(s["log"]),
-                    int(s["oldest_seq"]),
-                    int(s["next_seq"]),
-                    int(s["pending"]),
-                )
-                for stream, s in (("reading", body["readings"]), ("event", body["events"]))
-            ]
-        except (KeyError, TypeError, ValueError) as error:
-            raise InvalidRecord(f"incomplete status: {error!r}") from error
+        rows = []
+        for stream, name in (("reading", "readings"), ("event", "events")):
+            state = body.get(name)
+            if not isinstance(state, dict):
+                raise InvalidRecord(f"status without {name}")
+            numbers = [_integer(state, n) for n in ("oldest_seq", "next_seq", "pending")]
+            rows.append((device, stream, _log_id(state), *numbers))
         with self._db:
             self._db.executemany(
                 "INSERT INTO log_state (device, stream, log, oldest_seq, next_seq, pending)"
@@ -275,11 +267,51 @@ class Store:
 def _parse(payload: bytes) -> dict:
     try:
         body = json.loads(payload)
-    except ValueError as error:
+    except (ValueError, RecursionError) as error:
         raise InvalidRecord(f"not JSON: {error}") from error
     if not isinstance(body, dict):
         raise InvalidRecord("not a JSON object")
     return body
+
+
+# A message that made the receiver fail would not be acknowledged, and the broker
+# would send it again after every restart. Whatever is stored must therefore be
+# usable by every command.
+
+
+def _integer(body: dict, name: str, limit: int = 2**32) -> int:
+    value = body.get(name)
+    if type(value) is not int or not 0 <= value < limit:
+        raise InvalidRecord(f"{name} is not a valid number")
+    return value
+
+
+def _log_id(body: dict) -> str:
+    value = body.get("log")
+    if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{1,8}", value):
+        raise InvalidRecord("log is not a valid log id")
+    return value
+
+
+def _check_content(stream: str, body: dict) -> None:
+    if "ts" in body:
+        _integer(body, "ts")
+    for name in ("temp_c", "high_c", "high_peak_c", "low_c", "low_peak_c"):
+        value = body.get(name, 0)
+        if type(value) not in (int, float) or not abs(value) < 1000:
+            raise InvalidRecord(f"{name} is not a temperature")
+    if ("high_c" in body) != ("high_peak_c" in body) or ("low_c" in body) != ("low_peak_c" in body):
+        raise InvalidRecord("a limit without a peak, or the reverse")
+    if not re.fullmatch("[a-z_]+", str(body.get("fault", "none"))):
+        raise InvalidRecord("fault is not a valid name")
+    is_alert = stream == "event" and body.get("type") == "alert"
+    if (stream == "reading" or is_alert) and ("temp_c" in body) == ("fault" in body):
+        raise InvalidRecord("neither a temperature nor a fault, or both")
+    if is_alert:
+        _integer(body, "reading")
+        for name in ("raised", "cleared"):
+            if not isinstance(body.get(name), list):
+                raise InvalidRecord(f"{name} is not a list")
 
 
 def _classify(first: int, last: int, oldest: int | None, pending: int | None) -> Iterator[Gap]:

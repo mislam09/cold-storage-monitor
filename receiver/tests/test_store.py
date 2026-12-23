@@ -2,6 +2,7 @@ import json
 
 import pytest
 
+from csm_receiver.collect import describe_alert
 from csm_receiver.store import Gap, InvalidRecord, Pause, Store
 
 DEVICE = "csm-1"
@@ -122,14 +123,49 @@ def test_fault_has_no_temperature(store):
 
 
 @pytest.mark.parametrize(
-    "payload", [b"", b"{", b"[1]", b'{"seq": 1}', b'{"log":"a","seq":"x","boot":1,"up_ms":1}']
+    "payload", [b"", b"{", b"[1]", b'{"seq": 1}', b"[" * 100_000, b"\xff\xfe", b'{"readings": 1}']
 )
-def test_invalid_messages_are_refused(store, payload):
+def test_messages_that_are_no_records_are_refused(store, payload):
     with pytest.raises(InvalidRecord):
         store.add(DEVICE, "reading", payload)
     with pytest.raises(InvalidRecord):
         store.update_status(DEVICE, payload)
     assert store.report() == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"seq": "x"},
+        {"seq": -1},
+        {"seq": 10**30},
+        {"seq": True},
+        {"up_ms": 2**60},
+        {"ts": "now"},
+        {"log": "\ud800"},
+        {"temp_c": "warm"},
+        {"temp_c": float("nan")},
+        {"temp_c": None},
+        {"fault": "no_device"},
+    ],
+)
+def test_readings_with_unusable_fields_are_refused(store, change):
+    body = json.loads(reading(1)) | change
+    with pytest.raises(InvalidRecord):
+        store.add(DEVICE, "reading", json.dumps(body).encode())
+    assert store.report() == []
+
+
+@pytest.mark.parametrize("missing", ["raised", "cleared", "reading", "temp_c", "high_peak_c"])
+def test_incomplete_alerts_are_refused(store, missing):
+    body = {
+        "log": "ee", "seq": 1, "boot": 1, "up_ms": 1, "type": "alert", "raised": ["high"],
+        "cleared": [], "reading": 7, "temp_c": 9.0, "high_c": 8.0, "high_peak_c": 9.5,
+    }  # fmt: skip
+    assert "limit 8.0 C, worst 9.50 C" in describe_alert(DEVICE, None, body)
+    del body[missing]
+    with pytest.raises(InvalidRecord):
+        store.add(DEVICE, "event", json.dumps(body).encode())
 
 
 def test_records_survive_reopening(tmp_path):
