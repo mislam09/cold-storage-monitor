@@ -10,7 +10,7 @@ import json
 import re
 import sqlite3
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -48,7 +48,7 @@ CREATE TABLE IF NOT EXISTS log_state (
     duplicates INTEGER NOT NULL DEFAULT 0,
     oldest_seq INTEGER,
     next_seq INTEGER,
-    pending INTEGER,
+    undelivered_from INTEGER,
     PRIMARY KEY (device, stream, log)
 ) WITHOUT ROWID;
 
@@ -74,7 +74,7 @@ class InvalidRecord(ValueError):
 class Gap:
     first: int
     last: int
-    reason: str  # "overwritten", "waiting" or "unaccounted"
+    reason: str  # "overwritten", "waiting" or "unreceived"
 
     @property
     def count(self) -> int:
@@ -95,13 +95,13 @@ class LogReport:
     device: str
     stream: str
     log: str
-    first: int
-    last: int
+    first: int | None  # None: nothing received yet
+    last: int | None
     received: int
     duplicates: int
     conflicts: int
     simulated: bool
-    last_received: int  # clock of this host
+    last_received: float | None  # clock of this host
     gaps: tuple[Gap, ...]
 
 
@@ -162,62 +162,66 @@ class Store:
             )
             return "duplicate"
 
-    def update_status(self, device: str, payload: bytes) -> None:
-        """Remembers which sequence numbers a device still holds."""
+    def update_status(self, device: str, payload: bytes) -> list[tuple[str, str]]:
+        """Remembers what a device still holds. Returns its current streams and logs."""
         body = _parse(payload)
         rows = []
         for stream, name in (("reading", "readings"), ("event", "events")):
             state = body.get(name)
             if not isinstance(state, dict):
                 raise InvalidRecord(f"status without {name}")
-            numbers = [_integer(state, n) for n in ("oldest_seq", "next_seq", "pending")]
+            numbers = [_integer(state, n) for n in ("oldest_seq", "next_seq", "undelivered_from")]
             rows.append((device, stream, _log_id(state), *numbers))
         with self._db:
             self._db.executemany(
-                "INSERT INTO log_state (device, stream, log, oldest_seq, next_seq, pending)"
+                "INSERT INTO log_state"
+                " (device, stream, log, oldest_seq, next_seq, undelivered_from)"
                 " VALUES (?, ?, ?, ?, ?, ?)"
                 " ON CONFLICT DO UPDATE SET oldest_seq = excluded.oldest_seq,"
-                " next_seq = excluded.next_seq, pending = excluded.pending",
+                " next_seq = excluded.next_seq, undelivered_from = excluded.undelivered_from",
                 rows,
             )
+        return [(stream, log) for _, stream, log, *_ in rows]
 
     def report(self) -> list[LogReport]:
         out = []
-        for device, stream, log, first, last, received, simulated, newest in self._db.execute(
-            "SELECT device, stream, log, MIN(seq), MAX(seq), COUNT(*), MAX(simulated),"
-            " MAX(received_at)"
-            " FROM record GROUP BY device, stream, log"
-            " ORDER BY device, stream DESC, MIN(received_at)"
+        for *key, duplicates, first, last, received, simulated, newest in self._db.execute(
+            "SELECT device, stream, log, duplicates, MIN(seq), MAX(seq), COUNT(seq),"
+            " MAX(simulated), MAX(received_at)"
+            " FROM log_state LEFT JOIN record USING (device, stream, log)"
+            " GROUP BY device, stream, log ORDER BY device, stream DESC, MIN(received_at)"
         ).fetchall():
-            key = (device, stream, log)
-            duplicates, oldest, following, pending = self._db.execute(
-                "SELECT duplicates, oldest_seq, next_seq, pending FROM log_state"
-                " WHERE device = ? AND stream = ? AND log = ?",
-                key,
-            ).fetchone()
+            gaps = tuple(self._gaps(key, 1))
+            if not received and not gaps:
+                continue  # a log that is still empty
             (conflicts,) = self._db.execute(
                 "SELECT COUNT(*) FROM conflict WHERE device = ? AND stream = ? AND log = ?", key
             ).fetchone()
-            missing = list(self._missing(key))
-            if following is not None and following - 1 > last:
-                missing.append((last + 1, following - 1))
-            gaps = tuple(g for m in missing for g in _classify(*m, oldest, pending))
             out.append(
                 LogReport(
-                    device,
-                    stream,
-                    log,
+                    *key,
                     first,
                     last,
                     received,
                     duplicates,
                     conflicts,
                     bool(simulated),
-                    int(newest),
+                    newest,
                     gaps,
                 )
             )
         return out
+
+    def first_unreceived(self, device: str, stream: str, log: str) -> Gap | None:
+        """The first gap that will not close by itself, but that the device can fill.
+
+        A receiver that is new to a device misses everything the device still holds.
+        """
+        key = (device, stream, log)
+        (oldest,) = self._db.execute(
+            "SELECT oldest_seq FROM log_state WHERE device = ? AND stream = ? AND log = ?", key
+        ).fetchone()
+        return next((g for g in self._gaps(key, oldest) if g.reason == "unreceived"), None)
 
     def pauses(self, device: str, log: str, longer_than: int) -> tuple[list[Pause], int]:
         """Pauses in a readings log, and the number of restarts of unknown length.
@@ -240,13 +244,30 @@ class Store:
                 pauses.append(Pause(previous, moment, boot != previous_boot))
         return pauses, unknown
 
-    def _missing(self, key: tuple[str, str, str]) -> Iterator[tuple[int, int]]:
-        yield from self._db.execute(
+    def _gaps(self, key: Sequence[str], start: int) -> Iterator[Gap]:
+        """Missing numbers from `start` up, as far as they are known to exist."""
+        oldest, following, undelivered_from = self._db.execute(
+            "SELECT oldest_seq, next_seq, undelivered_from FROM log_state"
+            " WHERE device = ? AND stream = ? AND log = ?",
+            key,
+        ).fetchone()
+        missing = self._db.execute(
             "SELECT previous + 1, seq - 1 FROM ("
             " SELECT seq, LAG(seq) OVER (ORDER BY seq) AS previous FROM record"
-            " WHERE device = ? AND stream = ? AND log = ?) WHERE seq > previous + 1",
-            key,
-        )
+            " WHERE device = ? AND stream = ? AND log = ? AND seq >= ?) WHERE seq > previous + 1",
+            (*key, start),
+        ).fetchall()
+        if following is not None:
+            first, last = self._db.execute(
+                "SELECT COALESCE(MIN(seq), ?), COALESCE(MAX(seq), 0) FROM record"
+                " WHERE device = ? AND stream = ? AND log = ? AND seq >= ?",
+                (following, *key, start),
+            ).fetchone()
+            missing.insert(0, (oldest, first - 1))
+            if last:
+                missing.append((last + 1, following - 1))
+        for lower, upper in missing:
+            yield from _classify(lower, upper, oldest, undelivered_from)
 
     def alerts(self) -> Iterator[tuple[str, int | None, dict]]:
         """All alert events, each with its corrected time if that is known."""
@@ -314,10 +335,13 @@ def _check_content(stream: str, body: dict) -> None:
                 raise InvalidRecord(f"{name} is not a list")
 
 
-def _classify(first: int, last: int, oldest: int | None, pending: int | None) -> Iterator[Gap]:
-    """Splits a gap at the oldest record that the device still holds."""
-    if oldest is not None and first < oldest:
-        yield Gap(first, min(last, oldest - 1), "overwritten")
-        first = oldest
+def _classify(
+    first: int, last: int, oldest: int | None, undelivered_from: int | None
+) -> Iterator[Gap]:
+    """Splits a gap by what the device said about these numbers."""
+    for limit, reason in ((oldest, "overwritten"), (undelivered_from, "unreceived")):
+        if limit is not None and first < limit and first <= last:
+            yield Gap(first, min(last, limit - 1), reason)
+            first = limit
     if first <= last:
-        yield Gap(first, last, "unaccounted" if pending == 0 else "waiting")
+        yield Gap(first, last, "waiting")

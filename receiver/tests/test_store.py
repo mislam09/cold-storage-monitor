@@ -28,8 +28,11 @@ def time_event(seq, boot, up_ms, ts):
     ).encode()
 
 
-def status(oldest, following, pending, log="aa"):
-    state = {"log": log, "oldest_seq": oldest, "next_seq": following, "pending": pending}
+def status(oldest, following, undelivered_from, log="aa"):
+    state = {
+        "log": log, "oldest_seq": oldest, "next_seq": following,
+        "undelivered_from": undelivered_from,
+    }  # fmt: skip
     return json.dumps({"readings": state, "events": {**state, "log": "ee"}}).encode()
 
 
@@ -64,19 +67,46 @@ def test_gap_reasons(store):
         store.add(DEVICE, "reading", reading(seq))
     assert [g.reason for g in only_log(store).gaps] == ["waiting", "waiting"]
 
-    store.update_status(DEVICE, status(oldest=6, following=23, pending=3))
+    store.update_status(DEVICE, status(oldest=6, following=23, undelivered_from=8))
     assert only_log(store).gaps == (
         Gap(3, 5, "overwritten"),
-        Gap(6, 9, "waiting"),
+        Gap(6, 7, "unreceived"),
+        Gap(8, 9, "waiting"),
         Gap(12, 19, "waiting"),
         Gap(21, 22, "waiting"),
     )
-    store.update_status(DEVICE, status(oldest=6, following=21, pending=0))
+    store.update_status(DEVICE, status(oldest=6, following=21, undelivered_from=21))
     assert only_log(store).gaps == (
         Gap(3, 5, "overwritten"),
-        Gap(6, 9, "unaccounted"),
-        Gap(12, 19, "unaccounted"),
+        Gap(6, 9, "unreceived"),
+        Gap(12, 19, "unreceived"),
     )
+
+
+def test_records_before_the_first_received_one_are_missing(store):
+    store.update_status(DEVICE, status(oldest=3, following=9, undelivered_from=7))
+    assert only_log(store).received == 0
+    assert only_log(store).gaps == (Gap(3, 6, "unreceived"), Gap(7, 8, "waiting"))
+    assert store.first_unreceived(DEVICE, "event", "ee") == Gap(3, 6, "unreceived")
+    store.add(DEVICE, "reading", reading(5))
+    assert only_log(store).gaps == (
+        Gap(3, 4, "unreceived"),
+        Gap(6, 6, "unreceived"),
+        Gap(7, 8, "waiting"),
+    )
+
+
+def test_empty_log_is_not_reported(store):
+    store.update_status(DEVICE, status(oldest=1, following=1, undelivered_from=1))
+    assert store.report() == []
+
+
+def test_gap_at_the_oldest_record_is_found(store):
+    # Number 4 is missing and is the oldest one that the device still holds.
+    for seq in (1, 2, 3, 5):
+        store.add(DEVICE, "reading", reading(seq))
+    store.update_status(DEVICE, status(oldest=4, following=6, undelivered_from=6))
+    assert store.first_unreceived(DEVICE, "reading", "aa") == Gap(4, 4, "unreceived")
 
 
 def test_late_backlog_closes_the_gap(store):

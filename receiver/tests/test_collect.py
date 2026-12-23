@@ -1,0 +1,74 @@
+import json
+
+import pytest
+
+from csm_receiver.collect import Collector
+from csm_receiver.store import Store
+
+DEVICE = "csm-1"
+
+
+class RecordingClient:
+    def __init__(self):
+        self.published = []
+
+    def publish(self, topic, payload, qos):
+        self.published.append((topic, payload, qos))
+
+
+@pytest.fixture
+def collector(tmp_path):
+    collector = Collector(Store(tmp_path / "readings.db"), "test")
+    collector.client = RecordingClient()
+    return collector
+
+
+def receive(collector, *numbers):
+    for seq in numbers:
+        body = {"log": "aa", "seq": seq, "boot": 1, "up_ms": seq * 1000, "temp_c": 4.0}
+        collector._handle(f"csm/{DEVICE}/reading", json.dumps(body).encode())
+
+
+def status(collector, *, following, undelivered_from, oldest=1):
+    readings = {"oldest_seq": oldest, "next_seq": following, "undelivered_from": undelivered_from}
+    events = {"log": "ee", "oldest_seq": 1, "next_seq": 1, "undelivered_from": 1}
+    body = {"readings": {"log": "aa", **readings}, "events": events}
+    collector._handle(f"csm/{DEVICE}/status", json.dumps(body).encode())
+
+
+def test_asks_again_only_if_a_gap_stays(collector):
+    receive(collector, 1, 2, 6)
+    status(collector, following=9, undelivered_from=9)
+    assert collector.client.published == []  # the broker may still be sending them
+    status(collector, following=9, undelivered_from=9)
+    assert collector.client.published == [(f"csm/{DEVICE}/resend", "reading aa 3 5", 1)]
+
+
+def test_does_not_ask_while_the_gap_is_closing(collector):
+    receive(collector, 1, 9)
+    status(collector, following=10, undelivered_from=10)
+    receive(collector, 2, 3)
+    status(collector, following=10, undelivered_from=10)
+    receive(collector, 4, 5, 6, 7, 8)
+    status(collector, following=10, undelivered_from=10)
+    assert collector.client.published == []
+
+
+def test_does_not_ask_for_what_the_device_cannot_or_will_still_send(collector):
+    receive(collector, 1, 5, 9)
+    for _ in range(3):
+        status(collector, oldest=5, following=10, undelivered_from=6)
+    assert collector.client.published == []
+
+
+def test_new_receiver_asks_for_everything_the_device_holds(collector):
+    for _ in range(2):
+        status(collector, oldest=128, following=500, undelivered_from=500)
+    assert [p[1] for p in collector.client.published] == ["reading aa 128 499"]
+
+
+def test_readings_lost_at_the_end_are_requested(collector):
+    receive(collector, 1)
+    for _ in range(2):
+        status(collector, following=5, undelivered_from=5)
+    assert [p[1] for p in collector.client.published] == ["reading aa 2 4"]

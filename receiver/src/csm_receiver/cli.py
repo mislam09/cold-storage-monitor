@@ -38,8 +38,13 @@ def _report(args: argparse.Namespace) -> int:
         kind = "readings" if r.stream == "reading" else "events"
         note = ", simulated" if r.simulated else ""
         print(f"{r.device}  {kind}, log {r.log}{note}")
-        print(f"  numbers {r.first}..{r.last}, received {r.received}, duplicates {r.duplicates}")
-        print(f"  last received {_time(r.last_received)}")
+        if r.received:
+            print(
+                f"  numbers {r.first}..{r.last}, received {r.received}, duplicates {r.duplicates}"
+            )
+            print(f"  last received {_time(int(r.last_received))}")
+        else:
+            print("  nothing received")
         for gap in r.gaps:
             complete = complete and gap.reason == "waiting"
             print(f"  missing {gap.first}..{gap.last} ({gap.count}): {EXPLANATION[gap.reason]}")
@@ -56,7 +61,7 @@ def _report(args: argparse.Namespace) -> int:
 EXPLANATION = {
     "overwritten": "lost, the device buffer was full",
     "waiting": "still stored on the device",
-    "unaccounted": "lost, not stored on the device any more",
+    "unreceived": "not received, collect asks the device to send them again",
 }
 
 

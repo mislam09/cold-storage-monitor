@@ -22,6 +22,7 @@ class Collector:
 
     def __init__(self, store: Store, client_id: str) -> None:
         self._store = store
+        self._suspects: dict[tuple[str, str, str], int] = {}
         self.client = mqtt.Client(
             mqtt.CallbackAPIVersion.VERSION2,
             client_id=client_id,
@@ -55,7 +56,8 @@ class Collector:
         _, device, stream = topic.split("/")
         try:
             if stream == "status":
-                self._store.update_status(device, payload)
+                for stream_name, record_log in self._store.update_status(device, payload):
+                    self._recover(device, stream_name, record_log)
                 return
             result = self._store.add(device, stream, payload)
         except InvalidRecord as error:
@@ -66,6 +68,24 @@ class Collector:
             log.error("%s: a different record with the same number is stored already", topic)
         if stream == "event" and result == "new":
             print(describe_alert(device, None, json.loads(payload)) or "", end="", flush=True)
+
+    def _recover(self, device: str, stream: str, record_log: str) -> None:
+        """Asks for records that the broker acknowledged but never passed on.
+
+        A status can overtake readings that the broker is still sending. So the
+        gap must be there in two status messages in a row, without progress.
+        """
+        key = (device, stream, record_log)
+        gap = self._store.first_unreceived(*key)
+        if gap is None:
+            self._suspects.pop(key, None)
+        elif self._suspects.get(key) != gap.first:
+            self._suspects[key] = gap.first
+        else:
+            log.warning("%s: asking again for %ss %d..%d", device, stream, gap.first, gap.last)
+            self.client.publish(
+                f"csm/{device}/resend", f"{stream} {record_log} {gap.first} {gap.last}", qos=1
+            )
 
 
 def describe_alert(device: str, moment: str | None, event: dict) -> str | None:
