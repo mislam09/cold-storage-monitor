@@ -86,7 +86,7 @@ void test_reading_without_its_event_is_made_good_at_restart() {
     Rig r(0);
     r.minutes(1, 4000);
     // The reading reaches flash, then the power fails on the first write of the
-    // event (its log is empty, so that is the erase of its first sector).
+    // event.
     r.world.power.cut_at(r.world.power.operations() + 2, PowerSupply::Tear::kNotStarted);
     bool cut = false;
     try {
@@ -96,7 +96,7 @@ void test_reading_without_its_event_is_made_good_at_restart() {
     }
     TEST_ASSERT_TRUE(cut);
     r.world.power.disarm();
-    TEST_ASSERT_EQUAL_UINT32(1, r.d->events.next_seq());
+    TEST_ASSERT_EQUAL_UINT32(2, r.d->events.next_seq());  // 1 is the first configuration
     r.restart();
     TEST_ASSERT_TRUE(r.d->monitor.alerts().active(Condition::kHigh));
     TEST_ASSERT_EQUAL_UINT32(1, r.deliver().count_events("\"raised\":[\"high\"],\"cleared\":[],\"active\":[\"high\"],\"reading\":2"));
@@ -129,7 +129,7 @@ void test_losing_the_events_partition_raises_again() {
     for (uint8_t& cell : r.world.event_flash.cells()) cell = 0xA5;
     r.restart();
     TEST_ASSERT_TRUE(r.d->monitor.alerts().active(Condition::kHigh));
-    TEST_ASSERT_EQUAL_UINT32(1, r.d->events.stats().pending);
+    TEST_ASSERT_EQUAL_UINT32(1, r.deliver().count_events("\"raised\":[\"high\"]"));
 }
 
 void test_boot_number_never_repeats() {
@@ -152,16 +152,16 @@ void test_readings_before_and_after_time_sync() {
     TEST_ASSERT_EQUAL(std::string::npos, b.readings.at(1).find("\"ts\""));
     TEST_ASSERT_NOT_EQUAL(std::string::npos, b.readings.at(2).find("\"ts\":1790000030"));
     // The receiver dates reading 1 with this event.
-    TEST_ASSERT_NOT_EQUAL(std::string::npos, b.events.at(1).find("\"up_ms\":90000,\"ts\":1790000000"));
+    TEST_ASSERT_NOT_EQUAL(std::string::npos, b.events.at(2).find("\"up_ms\":90000,\"ts\":1790000000"));
 }
 
 void test_clock_steps() {
     Rig r;
     r.d->monitor.on_time_sync(1000, 0);  // server without valid time
-    TEST_ASSERT_EQUAL_UINT32(1, r.d->events.next_seq());
+    TEST_ASSERT_EQUAL_UINT32(2, r.d->events.next_seq());
     r.d->monitor.on_time_sync(1000, kEpochMs);
     r.d->monitor.on_time_sync(11000, kEpochMs + 10000 + 1500);  // drift: no event
-    TEST_ASSERT_EQUAL_UINT32(2, r.d->events.next_seq());
+    TEST_ASSERT_EQUAL_UINT32(3, r.d->events.next_seq());
     r.d->monitor.on_time_sync(21000, kEpochMs + 20000 - 3600 * 1000);
     TEST_ASSERT_EQUAL_UINT32(1, r.deliver().count_events("\"step_s\":-3601"));
 }
@@ -175,6 +175,63 @@ void test_clock_step_does_not_disturb_alert_timing() {
     TEST_ASSERT_FALSE(r.d->monitor.alerts().active(Condition::kHigh));
     r.minutes(1, 9000);
     TEST_ASSERT_TRUE(r.d->monitor.alerts().active(Condition::kHigh));
+}
+
+void test_tighter_limit_does_not_apply_to_readings_before_the_change() {
+    Rig r(300);
+    r.minutes(600, 6000);
+    r.config.high = 5000;
+    r.d->monitor.set_config(r.config, r.up_ms);
+    r.minutes(1, 6000);
+    r.restart();
+    TEST_ASSERT_FALSE(r.d->monitor.alerts().active(Condition::kHigh));
+    TEST_ASSERT_EQUAL_UINT32(0, r.deliver().count_events("\"raised\":[\"high\"]"));
+    // The excursion under the new limit began before the restart.
+    r.minutes(5, 6000);
+    TEST_ASSERT_FALSE(r.d->monitor.alerts().active(Condition::kHigh));
+    r.minutes(1, 6000);
+    TEST_ASSERT_TRUE(r.d->monitor.alerts().active(Condition::kHigh));
+}
+
+void test_shorter_delay_does_not_apply_to_a_door_opening_before_the_change() {
+    Rig r(900);
+    r.minutes(10, 4000);
+    r.minutes(10, 9000);
+    r.minutes(480, 4000);
+    r.config.delay_s = 300;
+    r.d->monitor.set_config(r.config, r.up_ms);
+    r.minutes(1, 4000);
+    r.restart();
+    TEST_ASSERT_EQUAL_UINT32(0, r.deliver().count_events("\"type\":\"alert\""));
+}
+
+// The new configuration is saved, but the device restarts before the sampling
+// task has seen it. The same happens if the settings are lost and the defaults
+// come back.
+void test_configuration_that_changed_during_the_restart() {
+    Rig r(300);
+    r.minutes(600, 6000);
+    r.config.high = 5000;
+    r.restart();
+    TEST_ASSERT_EQUAL_UINT32(0, r.deliver().count_events("\"type\":\"alert\""));
+    r.minutes(7, 6000);
+    TEST_ASSERT_EQUAL_UINT32(1, r.deliver().count_events("\"raised\":[\"high\"]"));
+}
+
+void test_only_changes_that_matter_later_are_stored() {
+    Rig r;
+    TEST_ASSERT_EQUAL_UINT32(1, r.deliver().count_events("\"type\":\"config\""));
+    r.restart();
+    r.config.stuck_after_s = 60;
+    r.d->monitor.set_config(r.config, 1000);
+    TEST_ASSERT_EQUAL_UINT32(1, r.deliver().count_events("\"type\":\"config\""));
+    r.minutes(7, 4000);
+    r.config.interval_s = 600;
+    r.config.high = 5125;
+    r.d->monitor.set_config(r.config, r.up_ms);
+    TEST_ASSERT_EQUAL_UINT32(1, r.deliver().count_events("\"up_ms\":420000,\"sim\":true,\"type\":\"config\",\"reading\":7,"
+                                                         "\"high_c\":5.125,\"low_c\":2.000,\"hysteresis_c\":0.500,"
+                                                         "\"delay_s\":300,\"fault_samples\":3,\"interval_s\":600}"));
 }
 
 void test_dead_flash_does_not_stop_alerting() {
@@ -203,6 +260,10 @@ int main() {
     RUN_TEST(test_readings_before_and_after_time_sync);
     RUN_TEST(test_clock_steps);
     RUN_TEST(test_clock_step_does_not_disturb_alert_timing);
+    RUN_TEST(test_tighter_limit_does_not_apply_to_readings_before_the_change);
+    RUN_TEST(test_shorter_delay_does_not_apply_to_a_door_opening_before_the_change);
+    RUN_TEST(test_configuration_that_changed_during_the_restart);
+    RUN_TEST(test_only_changes_that_matter_later_are_stored);
     RUN_TEST(test_dead_flash_does_not_stop_alerting);
     return UNITY_END();
 }

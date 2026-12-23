@@ -22,6 +22,8 @@ struct Rig {
         config.stuck_after_s = 0;
         config.max_rate_per_min = 600000;
         d = std::make_unique<Device>(world, config);
+        // Every new device begins with an event that holds its configuration.
+        d->events.ack(1);
     }
 
     void sample(MilliC temp = 4000) {
@@ -201,10 +203,10 @@ void test_records_lost_by_the_broker_are_sent_again() {
     TEST_ASSERT_EQUAL_UINT32(2, events.size());
     for (uint32_t seq = 5; seq <= 12; ++seq) broker.readings.erase(seq);
     broker.readings.erase(16);
-    broker.events.erase(1);
+    broker.events.erase(2);
 
     r.d->uplink.resend({Stream::kReading, r.d->readings.log_id(), {{{5, 12}, {16, 16}}}});
-    r.d->uplink.resend({Stream::kEvent, r.d->events.log_id(), {{{1, 1}}}});
+    r.d->uplink.resend({Stream::kEvent, r.d->events.log_id(), {{{2, 2}}}});
     r.d->pump(r.now_ms);
     TEST_ASSERT_TRUE(readings == broker.readings);
     TEST_ASSERT_TRUE(events == broker.events);
@@ -219,7 +221,7 @@ void test_resend_requests_are_limited_to_what_exists() {
     const size_t before = r.d->transport.sent.size();
     r.d->uplink.resend({Stream::kReading, r.d->readings.log_id() + 1, {{{1, 6}}}});
     r.d->uplink.resend({Stream::kReading, r.d->readings.log_id(), {{{5, 2}}}});
-    r.d->uplink.resend({Stream::kEvent, r.d->events.log_id(), {{{1, 6}}}});
+    r.d->uplink.resend({Stream::kEvent, r.d->events.log_id(), {{{2, 6}}}});
     r.tick();
     TEST_ASSERT_EQUAL(before, r.d->transport.sent.size());
     r.d->uplink.resend({Stream::kReading, r.d->readings.log_id(), {{{0, UINT32_MAX}}}});
@@ -279,7 +281,10 @@ void test_largest_messages_fit() {
     event.raised = 7;
     event.cleared = 7;
     event.state.raise_id = {1, 1, 1};
-    event.state.peak = event.limits = {-125000, -125000};
+    event.state.peak = {-125000, -125000};
+    event.rules = {-125000, -125000, 10000, 43200, 100};
+    event.interval_s = 3600;
+    event.readings_log = UINT32_MAX;
     event.status = SensorStatus::kImplausibleRate;
     event.reading_seq = UINT32_MAX;
     event.simulated = true;
@@ -287,6 +292,8 @@ void test_largest_messages_fit() {
     TEST_ASSERT_GREATER_THAN(0, encode_reading(UINT32_MAX, UINT32_MAX, reading, out, sizeof out));
     TEST_ASSERT_GREATER_THAN(0, encode_event(UINT32_MAX, UINT32_MAX, event, out, sizeof out));
     TEST_ASSERT_EQUAL(0, encode_event(UINT32_MAX, UINT32_MAX, event, out, 100));
+    event.kind = EventKind::kConfig;
+    TEST_ASSERT_GREATER_THAN(0, encode_event(UINT32_MAX, UINT32_MAX, event, out, sizeof out));
 }
 
 void test_message_format() {

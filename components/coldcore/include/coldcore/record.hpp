@@ -57,11 +57,22 @@ struct AlertState {
     bool active(Condition c) const { return raise_id[static_cast<size_t>(c)] != 0; }
 };
 
-enum class EventKind : uint8_t { kAlert = 1, kTimeSync = 2 };
+// The part of the configuration that decides about alerts.
+struct AlertRules {
+    MilliC high = 8000;
+    MilliC low = 2000;
+    MilliC hysteresis = 500;
+    uint32_t delay_s = 900;
+    uint32_t fault_samples = 3;
 
-// Every event carries the full alert state after it was applied. The newest
-// event therefore restores the state after a restart, and a state change and
-// its notification are one flash write.
+    bool operator==(const AlertRules&) const = default;
+};
+
+enum class EventKind : uint8_t { kAlert = 1, kTimeSync = 2, kConfig = 3 };
+
+// Every event carries the full alert state after it was applied, and the rules
+// that hold from then on. The newest event therefore restores the state after a
+// restart, and a state change and its notification are one flash write.
 struct Event {
     Stamp at;
     EventKind kind = EventKind::kAlert;
@@ -70,14 +81,16 @@ struct Event {
     SensorStatus status = SensorStatus::kOk;
     MilliC temp = 0;           // kAlert: the sample that caused the change, if status is kOk
     int32_t clock_step_s = 0;  // kTimeSync: change against the previous clock, 0 for the first
-    std::array<MilliC, 2> limits{};
-    uint32_t reading_seq = 0;  // the last reading this state includes
+    AlertRules rules;
+    uint32_t interval_s = 0;
+    uint32_t readings_log = 0;  // id of the log that reading_seq refers to
+    uint32_t reading_seq = 0;   // the last reading this state includes
     AlertState state;
     bool simulated = false;
 };
 
 using ReadingBytes = std::array<uint8_t, 20>;
-using EventBytes = std::array<uint8_t, 52>;
+using EventBytes = std::array<uint8_t, 68>;
 
 ReadingBytes pack(const Reading& reading);
 Reading unpack(const ReadingBytes& bytes);

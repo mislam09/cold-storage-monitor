@@ -32,13 +32,19 @@ Config config() {
     return c;
 }
 
-// One high excursion, one loss of the sensor, one low excursion.
+// One high excursion, a door opening that is too short for an alert, one loss of
+// the sensor, one low excursion.
 SensorResult truth(int i) {
     if (i >= 40 && i < 90) return {SensorStatus::kOk, 9000 + i};
+    if (i >= 100 && i < 103) return {SensorStatus::kOk, 9000 + i};
     if (i >= 130 && i < 150) return {SensorStatus::kNoDevice, 0};
     if (i >= 200 && i < 240) return {SensorStatus::kOk, 1000 + i};
     return {SensorStatus::kOk, 4000 + i};
 }
+
+// From here on the delay is so short that the door opening would raise an alert,
+// if it were judged again.
+constexpr int kDelayShortenedAt = 110;
 
 bool broker_reachable(int i) { return (i / 35) % 2 == 1; }
 
@@ -50,20 +56,31 @@ struct Outcome {
 // Runs the scenario. `next_cut` is asked for the next operation to interrupt
 // after every start.
 template <typename NextCut>
-Outcome run(World& world, NextCut next_cut) {
+Outcome run(World& world, NextCut next_cut, bool settings_first = false) {
     Outcome out;
     std::unique_ptr<Device> device;
+    // What the settings partition holds.
+    Config saved = config();
     uint64_t started_ms = 0;
     int i = 0;
     bool finished = false;
     while (!finished) {
         next_cut(world.power);
         try {
-            device = std::make_unique<Device>(world, config());
+            device = std::make_unique<Device>(world, saved);
             started_ms = static_cast<uint64_t>(i) * kIntervalMs;
             for (; i < kSamples; ++i) {
                 const uint64_t up_ms = static_cast<uint64_t>(i) * kIntervalMs - started_ms + 1000;
                 const bool online = broker_reachable(i);
+                if (i >= kDelayShortenedAt && saved.delay_s != 0) {
+                    // Settings and event log are written by different tasks, in
+                    // either order.
+                    Config changed = saved;
+                    changed.delay_s = 0;
+                    if (settings_first) saved = changed;
+                    device->monitor.set_config(changed, up_ms);
+                    saved = changed;
+                }
                 if (online) {
                     device->monitor.on_time_sync(up_ms, kEpochMs + static_cast<int64_t>(started_ms + up_ms));
                 }
@@ -135,10 +152,11 @@ void test_cut_at_every_flash_operation() {
         for (int tear = 0; tear < PowerSupply::kTears; ++tear) {
             World world;
             bool armed = false;
+            const bool settings_first = tear % 2 == 0;
             const Outcome outcome = run(world, [&](PowerSupply& power) {
                 if (!armed) power.cut_at(cut, static_cast<PowerSupply::Tear>(tear));
                 armed = true;
-            });
+            }, settings_first);
             char where[48];
             std::snprintf(where, sizeof where, "operation %u, tear %d", static_cast<unsigned>(cut), tear);
             TEST_ASSERT_EQUAL_UINT32_MESSAGE(2, world.boots, where);
@@ -165,7 +183,7 @@ void test_repeated_cuts() {
             if (world.boots > 20000) {
                 TEST_FAIL_MESSAGE("no progress: the device restarts for ever");
             }
-        });
+        }, seed % 2 == 0);
         char where[32];
         std::snprintf(where, sizeof where, "seed %u", static_cast<unsigned>(seed));
         // With very frequent cuts few samples survive and an excursion can be

@@ -50,6 +50,7 @@ uint32_t Monitor::newest_boot(FlashLog& readings, FlashLog& events) {
 uint32_t Monitor::start(const Options& options, const Config& config) {
     options_ = options;
     config_ = config;
+    bool has_event = false;
 
     uint32_t from = readings_.oldest_seq();
     const uint32_t end = readings_.next_seq();
@@ -58,10 +59,13 @@ uint32_t Monitor::start(const Options& options, const Config& config) {
     for (uint32_t seq = events_.next_seq() - 1; seq >= events_.oldest_seq() && seq > 0; --seq) {
         if (!events_.read(seq, bytes.data())) continue;
         const Event newest = unpack(bytes);
+        has_event = true;
         state_ = newest.state;
-        // A number that has not been handed out yet belongs to an earlier
-        // readings log. Everything in the present one is newer than the event.
-        if (newest.reading_seq < end) {
+        static_cast<AlertRules&>(config_) = newest.rules;
+        config_.interval_s = newest.interval_s;
+        // Otherwise the readings partition was lost, and everything in the
+        // present log is newer than the event.
+        if (newest.readings_log == readings_.log_id()) {
             from = std::max(from, newest.reading_seq);
             last_seq_ = newest.reading_seq;
         }
@@ -84,7 +88,26 @@ uint32_t Monitor::start(const Options& options, const Config& config) {
         last_ = reading;
         has_last_ = true;
     }
+    if (has_event) {
+        set_config(config, 0);
+    } else {
+        append_config_event(0);
+    }
     return replayed;
+}
+
+void Monitor::set_config(const Config& config, uint64_t up_ms) {
+    const bool changed = static_cast<const AlertRules&>(config) != config_ ||
+                         config.interval_s != config_.interval_s;
+    config_ = config;
+    if (changed) append_config_event(up_ms);
+}
+
+void Monitor::append_config_event(uint64_t up_ms) {
+    Event event;
+    event.at = {options_.boot, up_ms, clock_.epoch_s(up_ms)};
+    event.kind = EventKind::kConfig;
+    append_event(event);
 }
 
 bool Monitor::on_sample(const SensorResult& raw, uint64_t up_ms) {
@@ -134,7 +157,9 @@ void Monitor::append_event(Event& event) {
     for (size_t i = 0; i < kConditions; ++i) {
         if (event.raised & (1u << i)) state_.raise_id[i] = id;
     }
-    event.limits = {config_.high, config_.low};
+    event.rules = config_;
+    event.interval_s = config_.interval_s;
+    event.readings_log = readings_.log_id();
     event.reading_seq = last_seq_;
     event.state = state_;
     event.simulated = options_.simulated;

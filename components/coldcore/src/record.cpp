@@ -31,12 +31,17 @@ struct __attribute__((packed)) FlashEvent {
     uint32_t epoch_s;
     int32_t value;  // temp or clock_step_s, depending on the kind
     uint32_t reading_seq;
+    uint32_t readings_log;
     uint32_t raise_id[kConditions];
     uint16_t progress[kConditions];
     int16_t peak_centi[2];
-    int16_t limit_centi[2];
+    int32_t high;
+    int32_t low;
+    int32_t hysteresis;
+    uint16_t delay_s;
+    uint16_t interval_s;
+    uint8_t fault_samples;
     uint8_t status;
-    uint8_t reserved;
 };
 static_assert(sizeof(FlashEvent) == sizeof(EventBytes));
 
@@ -102,6 +107,14 @@ EventBytes pack(const Event& e) {
     f.epoch_s = e.at.epoch_s;
     f.value = e.kind == EventKind::kTimeSync ? e.clock_step_s : e.temp;
     f.reading_seq = e.reading_seq;
+    f.readings_log = e.readings_log;
+    // apply_config() keeps these within the width of the fields.
+    f.high = e.rules.high;
+    f.low = e.rules.low;
+    f.hysteresis = e.rules.hysteresis;
+    f.delay_s = static_cast<uint16_t>(e.rules.delay_s);
+    f.fault_samples = static_cast<uint8_t>(e.rules.fault_samples);
+    f.interval_s = static_cast<uint16_t>(e.interval_s);
     f.status = static_cast<uint8_t>(e.status);
     for (size_t i = 0; i < kConditions; ++i) {
         f.raise_id[i] = e.state.raise_id[i];
@@ -109,7 +122,6 @@ EventBytes pack(const Event& e) {
     }
     for (size_t i = 0; i < 2; ++i) {
         f.peak_centi[i] = to_centi(e.state.peak[i]);
-        f.limit_centi[i] = to_centi(e.limits[i]);
     }
     return std::bit_cast<EventBytes>(f);
 }
@@ -129,13 +141,15 @@ Event unpack(const EventBytes& bytes) {
         e.temp = f.value;
     }
     e.reading_seq = f.reading_seq;
+    e.readings_log = f.readings_log;
+    e.rules = {f.high, f.low, f.hysteresis, f.delay_s, f.fault_samples};
+    e.interval_s = f.interval_s;
     for (size_t i = 0; i < kConditions; ++i) {
         e.state.raise_id[i] = f.raise_id[i];
         e.state.progress[i] = f.progress[i];
     }
     for (size_t i = 0; i < 2; ++i) {
         e.state.peak[i] = f.peak_centi[i] * 10;
-        e.limits[i] = f.limit_centi[i] * 10;
     }
     return e;
 }

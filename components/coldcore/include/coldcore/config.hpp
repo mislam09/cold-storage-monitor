@@ -8,13 +8,8 @@
 
 namespace csm {
 
-struct Config {
+struct Config : AlertRules {
     uint32_t interval_s = 60;
-    MilliC high = 8000;
-    MilliC low = 2000;
-    MilliC hysteresis = 500;
-    uint32_t delay_s = 900;
-    uint32_t fault_samples = 3;
     MilliC range_min = -40000;
     MilliC range_max = 60000;
     MilliC max_rate_per_min = 10000;

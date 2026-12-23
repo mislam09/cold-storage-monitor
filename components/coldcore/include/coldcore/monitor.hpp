@@ -33,7 +33,8 @@ private:
 // with the uplink.
 //
 // The logs are the only persistent state. A restart continues from the newest
-// event and the readings after it.
+// event and the readings after it. Those are judged by the rules that the event
+// carries, because they were taken under them.
 class Monitor {
 public:
     struct Options {
@@ -51,7 +52,9 @@ public:
     // either way.
     bool on_sample(const SensorResult& raw, uint64_t up_ms);
     void on_time_sync(uint64_t up_ms, int64_t epoch_ms);
-    void set_config(const Config& config) { config_ = config; }
+    // Applies from the next sample on. Stores an event if alerts or the interval
+    // are affected.
+    void set_config(const Config& config, uint64_t up_ms);
 
     const Config& config() const { return config_; }
     const AlertState& alerts() const { return state_; }
@@ -66,6 +69,7 @@ public:
 
 private:
     void evaluate(const Reading& reading, uint32_t seq);
+    void append_config_event(uint64_t up_ms);
     void append_event(Event& event);
 
     FlashLog& readings_;

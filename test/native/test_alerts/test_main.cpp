@@ -1,6 +1,7 @@
 #include <unity.h>
 
 #include "coldcore/alert_engine.hpp"
+#include "coldcore/config.hpp"
 
 using namespace csm;
 

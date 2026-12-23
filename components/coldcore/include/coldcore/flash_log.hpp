@@ -53,7 +53,7 @@ public:
         uint32_t max_erase_count = 0;
     };
 
-    static constexpr uint32_t kMaxPayload = 52;
+    static constexpr uint32_t kMaxPayload = 68;
     static constexpr uint32_t kSlotOverhead = 12;
 
     FlashLog(Lock& lock, uint32_t payload_size, std::span<Sector> table);

@@ -141,6 +141,18 @@ size_t encode_event(uint32_t log_id, uint32_t seq, const Event& e, char* out, si
         json.text("type", "time").number("step_s", e.clock_step_s).end();
         return json.length();
     }
+    if (e.kind == EventKind::kConfig) {
+        json.text("type", "config")
+            .number("reading", e.reading_seq)
+            .temperature("high_c", e.rules.high)
+            .temperature("low_c", e.rules.low)
+            .temperature("hysteresis_c", e.rules.hysteresis)
+            .number("delay_s", e.rules.delay_s)
+            .number("fault_samples", e.rules.fault_samples)
+            .number("interval_s", e.interval_s)
+            .end();
+        return json.length();
+    }
     json.text("type", "alert");
     write_conditions(json, "raised", e.raised);
     write_conditions(json, "cleared", e.cleared);
@@ -157,10 +169,10 @@ size_t encode_event(uint32_t log_id, uint32_t seq, const Event& e, char* out, si
     }
     const uint8_t changed = e.raised | e.cleared;
     if (changed & mask_of(Condition::kHigh)) {
-        json.temperature("high_c", e.limits[0]).temperature("high_peak_c", e.state.peak[0]);
+        json.temperature("high_c", e.rules.high).temperature("high_peak_c", e.state.peak[0]);
     }
     if (changed & mask_of(Condition::kLow)) {
-        json.temperature("low_c", e.limits[1]).temperature("low_peak_c", e.state.peak[1]);
+        json.temperature("low_c", e.rules.low).temperature("low_peak_c", e.state.peak[1]);
     }
     json.end();
     return json.length();

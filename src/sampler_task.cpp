@@ -61,7 +61,8 @@ void Sampler::wait_until(uint64_t& due_ms) {
         if (xQueueReceive(queue_, &command, pdMS_TO_TICKS(slice_ms)) != pdTRUE) continue;
         switch (command.kind) {
             case Command::Kind::kConfig:
-                monitor_.set_config(command.config);
+                monitor_.set_config(command.config, uptime_ms());
+                on_stored_();
                 due_ms = std::max(uptime_ms(), last_sample_ms_ + command.config.interval_s * 1000ull);
                 break;
             case Command::Kind::kTime:

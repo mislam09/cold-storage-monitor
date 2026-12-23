@@ -2,7 +2,6 @@
 
 #include <cstdint>
 
-#include "coldcore/config.hpp"
 #include "coldcore/record.hpp"
 
 namespace csm {
@@ -14,8 +13,8 @@ struct Transitions {
 };
 
 // Alert rules. A pure function of the previous state, one reading and the time
-// since the reading before it, so that replaying stored readings after a
-// restart gives the same result as having stayed up.
+// since the reading before it, so that replaying stored readings under the same
+// rules after a restart gives the same result as having stayed up.
 //
 // High and low:
 //  - The excursion clock starts at the first reading beyond the limit and stops
@@ -29,7 +28,7 @@ struct Transitions {
 // many good readings in a row.
 //
 // The caller must store a non-zero raise_id for every raised condition.
-Transitions evaluate_alerts(const Reading& reading, uint32_t elapsed_s, const Config& config,
+Transitions evaluate_alerts(const Reading& reading, uint32_t elapsed_s, const AlertRules& rules,
                             AlertState& state);
 
 }  // namespace csm
