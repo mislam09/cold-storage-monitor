@@ -29,22 +29,28 @@ tests and from Espressif's QEMU. See [what was tested where](#what-was-tested-wh
 - Is configured over MQTT or the serial console, without reflashing.
 
 This is what the receiver shows after a run in QEMU in which the broker was away
-for 90 seconds, the temperature rose, the power was cut, and the sensor was
+for 80 seconds, the temperature rose, the power was cut, and the sensor was
 unplugged for a while. Sampling interval and alert delay were set to 2 s and 10 s.
 
 ```
-$ csm-receiver report --pause 10
-csm-000000  readings, log 098932b7, simulated
-  numbers 1..56, received 56, duplicates 0
-  last received 2026-12-23T19:08:43Z
+$ csm-receiver report
+csm-000000  readings, log 1ea32b05, simulated
+  numbers 1..84, received 84, duplicates 0
+  last received 2026-12-23T21:30:07Z
   complete
-  no reading from 2026-12-23T19:07:16Z to 2026-12-23T19:07:35Z (0:00:19), device restarted
+  no reading for 0:00:18 after number 46, 2026-12-23T21:28:33Z: device restarted
+csm-000000  events, log a961e187, simulated
+  numbers 1..9, received 9, duplicates 0
+  last received 2026-12-23T21:29:59Z
+  complete
 
 $ csm-receiver alerts
-2026-12-23T19:07:10Z  csm-000000  high raised (reading 19; 9.562 C; limit 8.0 C, worst 9.56 C) [simulated]
-2026-12-23T19:07:51Z  csm-000000  high cleared (reading 31; 4.312 C; limit 8.0 C, worst 9.56 C) [simulated]
-2026-12-23T19:08:03Z  csm-000000  sensor_fault raised (reading 37; fault: no_device) [simulated]
-2026-12-23T19:08:13Z  csm-000000  sensor_fault cleared (reading 42; 4.250 C) [simulated]
+2026-12-23T21:26:56Z  csm-000000  limits 2.0 to 8.0 C, hysteresis 0.5 C, delay 900 s, interval 60 s (after reading 0) [simulated]
+2026-12-23T21:27:04Z  csm-000000  limits 2.0 to 8.0 C, hysteresis 0.5 C, delay 10 s, interval 2 s (after reading 1) [simulated]
+2026-12-23T21:28:21Z  csm-000000  high raised (reading 40; 9.500 C; limit 8.0 C, worst 9.56 C) [simulated]
+2026-12-23T21:29:30Z  csm-000000  high cleared (reading 66; 4.000 C; limit 8.0 C, worst 9.56 C) [simulated]
+2026-12-23T21:29:44Z  csm-000000  sensor_fault raised (reading 73; fault: no_device) [simulated]
+2026-12-23T21:29:58Z  csm-000000  sensor_fault cleared (reading 80; 4.000 C) [simulated]
 ```
 
 ## Try it without hardware
@@ -132,11 +138,11 @@ mosquitto_pub -t csm/csm-a1b2c3/config/set -m 'high_c=-15 low_c=-25 delay_s=1800
 | `csm/<device>/event` | alert raised or cleared, clock set, or limits or interval changed, QoS 1 |
 | `csm/<device>/status` | device state once a minute, retained |
 | `csm/<device>/online` | `1`, or `0` as last will, retained |
-| `csm/<device>/resend` | request of a receiver: `reading 098932b7 8-12 20-20` |
+| `csm/<device>/resend` | request of a receiver: `reading 1ea32b05 8-12 20-20` |
 | `csm/<device>/unreadable` | answer to it, if records are damaged in flash |
 
 ```json
-{"log":"098932b7","seq":31,"boot":3,"up_ms":19071,"ts":1798052872,"sim":true,"temp_c":4.312}
+{"log":"1ea32b05","seq":66,"boot":3,"up_ms":39122,"ts":1798061370,"sim":true,"temp_c":4.000}
 ```
 
 Delivery is **at least once**: after a lost acknowledgement the same reading
@@ -234,9 +240,9 @@ Production image, `pio run -e esp32`:
 | | |
 | --- | --- |
 | Reading buffer | 32,385 readings: 540 hours at one per minute, 9 hours at one per second |
-| Smallest free stack | sampler 2552 of 4096 bytes, comms 3288 of 5120, console 2564 of 6144, mqtt 4844 of 6144 |
-| Heap | 235,876 bytes free, 227,824 at the lowest |
-| Backlog | 34 readings delivered in 1.9 s |
+| Smallest free stack | sampler 2600 of 4096 bytes, comms 3272 of 5120, console 2388 of 6144, mqtt 4836 of 6144 |
+| Heap | 235,752 bytes free, 229,092 at the lowest |
+| Backlog | 32 readings delivered in 0.7 s |
 
 The stack and heap figures are from a build without Wi-Fi, and the delivery time
 is that of an emulator and a broker on the same machine. They have to be measured
@@ -248,10 +254,10 @@ lost and none arrived altered. Every alert was raised and cleared once, except t
 this is not checked in the 30 % of the random runs where the cuts come so fast
 that a whole excursion can go unmeasured.
 
-Three soak runs in QEMU (`test/qemu/soak.py --minutes 8`, seeds 1 to 3) had 141 power
-cuts and 51 broker crashes. In about half of the crashes the broker also lost its data.
-At the end the receiver had all 1161 readings and 55 alert events, none altered, and
-every alert was raised and cleared in turn.
+Three soak runs in QEMU (`test/qemu/soak.py --minutes 6`, seeds 1 to 3) had 88 power
+cuts and 38 broker crashes. In about half of the crashes the broker also lost its data.
+At the end the receiver had all 1147 readings and 48 events, none altered, and every
+alert was raised and cleared in turn.
 
 ## Licence
 
