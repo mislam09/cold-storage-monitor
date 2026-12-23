@@ -57,12 +57,16 @@ uint32_t FlashLog::slot_addr(uint32_t sector, uint32_t slot) const {
 }
 
 FlashLog::Slot FlashLog::load(uint32_t sector, uint32_t slot) {
-    Slot out{SlotState::kDamaged, 0, {}};
     uint8_t raw[kMaxSlot];
     if (!flash_->read(slot_addr(sector, slot), raw, slot_size_)) {
         ++io_failures_;
-        return out;
+        return {SlotState::kDamaged, 0, {}};
     }
+    return parse(raw);
+}
+
+FlashLog::Slot FlashLog::parse(const uint8_t* raw) const {
+    Slot out{SlotState::kDamaged, 0, {}};
     if (is_erased(raw, slot_size_)) {
         out.state = SlotState::kErased;
         return out;
@@ -130,18 +134,27 @@ bool FlashLog::mount(Flash& flash, uint32_t fresh_log_id) {
 void FlashLog::scan_sector(uint32_t index) {
     Sector& sector = table_[index];
     sector.used = 1;
-    for (uint32_t slot = 1; slot < slots_per_sector_; ++slot) {
-        const Slot s = load(index, slot);
-        if (s.state == SlotState::kErased) continue;
-        // Everything up to the last touched slot counts as used, so a slot that
-        // was hit by a torn write is never programmed a second time.
-        sector.used = static_cast<uint16_t>(slot + 1);
-        if (s.state == SlotState::kDamaged) {
-            ++damaged_;
-            continue;
+    // A flash read stops the cache on both cores for a moment. Reading slot by
+    // slot would do that 32,000 times in a full partition.
+    uint8_t chunk[1024];
+    const uint32_t slots_per_chunk = sizeof chunk / slot_size_;
+    for (uint32_t first = 1; first < slots_per_sector_; first += slots_per_chunk) {
+        const uint32_t count = std::min(slots_per_chunk, slots_per_sector_ - first);
+        const bool readable = flash_->read(slot_addr(index, first), chunk, count * slot_size_);
+        if (!readable) ++io_failures_;
+        for (uint32_t i = 0; i < count; ++i) {
+            const Slot s = readable ? parse(chunk + i * slot_size_) : Slot{SlotState::kDamaged, 0, {}};
+            if (s.state == SlotState::kErased) continue;
+            // Everything up to the last touched slot counts as used, so a slot
+            // that was hit by a torn write is never programmed a second time.
+            sector.used = static_cast<uint16_t>(first + i + 1);
+            if (s.state == SlotState::kDamaged) {
+                ++damaged_;
+                continue;
+            }
+            if (s.state == SlotState::kPending) ++sector.pending;
+            next_seq_ = std::max(next_seq_, s.seq + 1);
         }
-        if (s.state == SlotState::kPending) ++sector.pending;
-        next_seq_ = std::max(next_seq_, s.seq + 1);
     }
 }
 

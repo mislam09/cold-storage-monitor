@@ -90,6 +90,7 @@ private:
 
     uint32_t slot_addr(uint32_t sector, uint32_t slot) const;
     Slot load(uint32_t sector, uint32_t slot);
+    Slot parse(const uint8_t* raw) const;
     void scan_sector(uint32_t index);
     bool open_next_sector();
     bool find(uint32_t seq, uint32_t& sector, uint32_t& slot, Slot& out);
