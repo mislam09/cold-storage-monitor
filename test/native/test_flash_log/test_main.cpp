@@ -111,6 +111,23 @@ void test_sector_with_blank_header_is_erased_before_use() {
     TEST_ASSERT_EQUAL_UINT32(2 * kSlots, pending(d.boot()).size());
 }
 
+// A wrong first_seq would jump the numbering, a wrong generation would reorder
+// the sectors.
+void test_sector_with_damaged_header_is_ignored() {
+    constexpr size_t kHeaderBytes = 28;
+    for (size_t byte = 0; byte < kHeaderBytes; ++byte) {
+        for (int bit = 0; bit < 8; ++bit) {
+            Device d(4);
+            append_n(d.boot(), kSlots + 1);
+            d.flash.cells()[Flash::kSectorSize + byte] ^= static_cast<uint8_t>(1 << bit);
+            FlashLog& log = d.boot();
+            TEST_ASSERT_EQUAL_UINT32(1, log.oldest_seq());
+            TEST_ASSERT_EQUAL_UINT32(kSlots + 1, log.next_seq());
+            TEST_ASSERT_EQUAL_UINT32(kSlots, pending(log).size());
+        }
+    }
+}
+
 void test_full_log_drops_oldest_and_says_so() {
     Device d(4);
     append_n(d.boot(), 10 * kSlots + 5);
@@ -245,6 +262,7 @@ int main() {
     RUN_TEST(test_numbering_continues_when_everything_was_delivered_and_erased);
     RUN_TEST(test_numbering_survives_in_the_header_alone);
     RUN_TEST(test_sector_with_blank_header_is_erased_before_use);
+    RUN_TEST(test_sector_with_damaged_header_is_ignored);
     RUN_TEST(test_full_log_drops_oldest_and_says_so);
     RUN_TEST(test_wear_is_even);
     RUN_TEST(test_corrupt_record_is_never_returned);
