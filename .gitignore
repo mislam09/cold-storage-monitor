@@ -1,0 +1,16 @@
+.pio/
+managed_components/
+sdkconfig.*
+!sdkconfig.defaults
+!sdkconfig.simulation
+__pycache__/
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+*.db
+*.db-shm
+*.db-wal
+.vscode/
+.DS_Store
+/build/
