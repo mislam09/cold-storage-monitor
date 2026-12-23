@@ -1,7 +1,10 @@
 #include <unity.h>
 
+#include <algorithm>
 #include <array>
+#include <cstdio>
 #include <memory>
+#include <random>
 #include <vector>
 
 #include "coldcore/flash_log.hpp"
@@ -76,6 +79,36 @@ void test_numbering_continues_when_everything_was_delivered_and_erased() {
     append_n(d.boot(), 5 * kSlots);
     for (uint32_t seq = d.log->oldest_seq(); seq < d.log->next_seq(); ++seq) d.log->ack(seq);
     TEST_ASSERT_EQUAL_UINT32(5 * kSlots + 1, d.boot().next_seq());
+}
+
+// The newest sector was opened, but the power failed before its first record,
+// and every older sector has become unreadable. Only the header still knows the
+// next number.
+void test_numbering_survives_in_the_header_alone() {
+    Device d(3);
+    append_n(d.boot(), 2 * kSlots);
+    d.power.cut_at(d.power.operations() + 3, PowerSupply::Tear::kNotStarted);  // erase, header, record
+    bool cut = false;
+    try {
+        append_n(*d.log, 1);
+    } catch (const PowerCut&) {
+        cut = true;
+    }
+    TEST_ASSERT_TRUE(cut);
+    for (uint32_t i = 0; i < 2 * Flash::kSectorSize; ++i) d.flash.cells()[i] = 0;
+    TEST_ASSERT_EQUAL_UINT32(2 * kSlots + 1, d.boot().next_seq());
+}
+
+// An interrupted erase can blank the header and leave old records behind it.
+void test_sector_with_blank_header_is_erased_before_use() {
+    Device d(4);
+    append_n(d.boot(), kSlots);
+    std::vector<uint8_t>& cells = d.flash.cells();
+    std::copy_n(cells.begin() + 32, Flash::kSectorSize - 32, cells.begin() + Flash::kSectorSize + 32);
+    append_n(d.boot(), kSlots);
+    TEST_ASSERT_EQUAL_UINT32(0, d.flash.illegal_writes);
+    TEST_ASSERT_EQUAL_UINT32(0, d.log->stats().io_failures);
+    TEST_ASSERT_EQUAL_UINT32(2 * kSlots, pending(d.boot()).size());
 }
 
 void test_full_log_drops_oldest_and_says_so() {
@@ -210,6 +243,8 @@ int main() {
     UNITY_BEGIN();
     RUN_TEST(test_records_and_acks_survive_restart);
     RUN_TEST(test_numbering_continues_when_everything_was_delivered_and_erased);
+    RUN_TEST(test_numbering_survives_in_the_header_alone);
+    RUN_TEST(test_sector_with_blank_header_is_erased_before_use);
     RUN_TEST(test_full_log_drops_oldest_and_says_so);
     RUN_TEST(test_wear_is_even);
     RUN_TEST(test_corrupt_record_is_never_returned);
