@@ -170,10 +170,12 @@ class Broker:
             self._process.wait(10)
             self._process = None
 
-    def crash(self) -> None:
+    def crash(self, lose_data: bool = False) -> None:
         self._process.kill()
         self._process.wait()
         self._process = None
+        if lose_data:
+            (self._directory / "mosquitto.db").unlink(missing_ok=True)
 
     def freeze(self) -> None:
         """Connections stay open, but nothing is answered any more."""

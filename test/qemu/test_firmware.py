@@ -85,22 +85,52 @@ def test_broker_that_stops_answering(bench):
     assert_complete(bench, status)
 
 
-def test_broker_crash_while_the_receiver_is_away_loses_nothing(bench):
+def test_receiver_restart_loses_nothing(bench):
     bench.device.commission(bench.broker.port, CONFIG)
     bench.broker.start()
     bench.receiver.start()
     bench.received(3)
     bench.receiver.stop()
-    time.sleep(5)  # the broker acknowledges these readings and queues them
-    bench.broker.crash()
-    bench.broker.start()
-    bench.device.wait_line("connection closed")
-    bench.drained()
+    time.sleep(5)
     bench.receiver.start()
     status = bench.drained()
     assert_complete(bench, status)
     # The sampler keeps its watchdog registration on the heap and nothing else.
     assert bench.device.command("sim heap") == "ok 1"
+
+
+def test_records_that_the_broker_lost_are_sent_again(bench):
+    bench.device.commission(bench.broker.port, CONFIG)
+    bench.broker.start()
+    bench.receiver.start()
+    bench.received(3)
+    bench.receiver.stop()
+    bench.device.command("sim temp 12")
+    wait_until(lambda: bench.device.status()["active"] == ["high"], "the alert", 20)
+    bench.drained()
+    # The broker has acknowledged all of this and now forgets it.
+    bench.broker.crash(lose_data=True)
+    bench.broker.start()
+    bench.device.wait_line("comms: connected", 60, len(bench.device.lines))
+    bench.drained()
+
+    bench.receiver.start()
+    for stream in ("reading", "event"):
+        wait_until(
+            lambda s=stream: (r := bench.report(s)) and r.gaps and r.gaps[0].reason == "unreceived",
+            f"a gap in the {stream}s",
+            30,
+        )
+    assert bench.receiver.run("report")[0] == 1
+    assert bench.alerts() == []
+    # The next status confirms the gap. A restart brings it sooner.
+    bench.device.kill()
+    bench.device.power_on()
+    bench.device.wait_line("comms: connected", 60)
+    for stream in ("reading", "event"):
+        wait_until(lambda s=stream: bench.report(s).gaps == (), f"the missing {stream}s", 30)
+    assert_complete(bench, bench.drained())
+    assert [e["raised"] for e in bench.alerts()] == [["high"]]
 
 
 def test_hanging_sensor_driver_is_recovered_by_the_watchdog(bench):

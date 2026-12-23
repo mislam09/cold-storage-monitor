@@ -3,7 +3,7 @@
     uv run --project receiver test/qemu/soak.py [--minutes 5] [--seed 1] [--port 18519]
 
 Cuts the device's power, kills and restarts the broker, and changes temperature and
-sensor at random. Exit status 1 if a number is missing, a record was altered, or
+sensor at random. Half of the time a killed broker also loses its data. Exit status 1 if a number is missing, a record was altered, or
 an alert was raised or cleared twice in a row.
 """
 
@@ -35,7 +35,7 @@ def disturb(device: Device, broker: Broker, rng: random.Random, seconds: float) 
             device.wait_line("Returned from app_main")
             device.command(rng.choice(SENSOR))
         elif broker_up:
-            broker.crash()
+            broker.crash(lose_data=rng.random() < 0.5)
             broker_up = False
             broker_crashes += 1
         else:
@@ -44,6 +44,14 @@ def disturb(device: Device, broker: Broker, rng: random.Random, seconds: float) 
     if not broker_up:
         broker.start()
     print(f"{device_restarts} power cuts, {broker_crashes} broker crashes")
+
+
+def missing(database: Path) -> list:
+    store = Store(database)
+    try:
+        return [gap for r in store.report() for gap in r.gaps]
+    finally:
+        store.close()
 
 
 def check(database: Path, next_seq: dict[str, int]) -> bool:
@@ -96,7 +104,8 @@ def main() -> int:
                 return s if s["readings"]["pending"] <= 1 and s["events"]["pending"] == 0 else None
 
             status = wait_until(drained, "an empty device buffer", 120)
-            time.sleep(35)  # the receiver retries every 30 s at most
+            # What the broker lost is requested after the second status message.
+            wait_until(lambda: not missing(receiver.db), "the missing records", 240)
         finally:
             device.kill()
             receiver.stop()
