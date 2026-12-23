@@ -10,6 +10,7 @@ cleared twice in a row.
 
 import argparse
 import random
+import re
 import sys
 import tempfile
 import time
@@ -45,6 +46,15 @@ def disturb(device: Device, broker: Broker, rng: random.Random, seconds: float) 
     if not broker_up:
         broker.start()
     print(f"{device_restarts} power cuts, {broker_crashes} broker crashes")
+
+
+def requested_again(receiver_log: str) -> set[tuple[str, int]]:
+    return {
+        (stream, number)
+        for stream, ranges in re.findall(r"asking again for (\w+) ([-0-9 ]+)", receiver_log)
+        for first, last in (r.split("-") for r in ranges.split())
+        for number in range(int(first), int(last) + 1)
+    }
 
 
 def missing(database: Path) -> list:
@@ -115,6 +125,8 @@ def main() -> int:
             "reading": status["readings"]["next_seq"],
             "event": status["events"]["next_seq"],
         }
+        requested = requested_again((directory / "receiver.log").read_text())
+        print(f"{len(requested)} records requested again after the broker lost them")
         return 0 if check(receiver.db, next_seq) else 1
 
 
