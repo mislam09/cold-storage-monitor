@@ -1,0 +1,112 @@
+"""Random faults for some minutes, then a check that nothing was lost.
+
+    uv run --project receiver test/qemu/soak.py [--minutes 5] [--seed 1] [--port 18519]
+
+Cuts the device's power, kills and restarts the broker, and changes temperature and
+sensor at random. Exit status 1 if a number is missing, a record was altered, or
+an alert was raised or cleared twice in a row.
+"""
+
+import argparse
+import random
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from csm_receiver.store import Store
+from harness import Broker, Device, Receiver, wait_until
+
+SENSOR = ("sim temp 12", "sim temp 4", "sim temp -3", "sim fault open", "sim fault none")
+
+
+def disturb(device: Device, broker: Broker, rng: random.Random, seconds: float) -> None:
+    device_restarts = broker_crashes = 0
+    broker_up = True
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        time.sleep(rng.uniform(0.5, 9))
+        action = rng.choices(("power", "broker", "sensor"), (5, 3, 2))[0]
+        if action == "power":
+            device.kill()
+            device.power_on()
+            device_restarts += 1
+        elif action == "sensor":
+            device.wait_line("Returned from app_main")
+            device.command(rng.choice(SENSOR))
+        elif broker_up:
+            broker.crash()
+            broker_up = False
+            broker_crashes += 1
+        else:
+            broker.start()
+            broker_up = True
+    if not broker_up:
+        broker.start()
+    print(f"{device_restarts} power cuts, {broker_crashes} broker crashes")
+
+
+def check(database: Path, next_seq: dict[str, int]) -> bool:
+    store = Store(database)
+    good = True
+    for r in store.report():
+        complete = r.first == 1 and not r.gaps and r.last >= next_seq[r.stream] - 1
+        good = good and complete and r.conflicts == 0
+        print(
+            f"{r.stream}s: {r.received} received, {r.duplicates} duplicates, "
+            f"{r.conflicts} altered, {'complete' if complete else f'missing {r.gaps}'}"
+        )
+    active, alternating = set(), True
+    alerts = sorted((event for _, _, event in store.alerts()), key=lambda e: e["seq"])
+    for event in alerts:
+        raised, cleared = set(event["raised"]), set(event["cleared"])
+        alternating = alternating and not raised & active and cleared <= active
+        active = active - cleared | raised
+    order = "each raised and cleared in turn" if alternating else "OUT OF ORDER"
+    print(f"{len(alerts)} alert events, {order}")
+    store.close()
+    return good and alternating
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--minutes", type=float, default=5)
+    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--port", type=int, default=18519)
+    args = parser.parse_args()
+
+    with tempfile.TemporaryDirectory() as name:
+        directory = Path(name)
+        device, broker = Device(directory), Broker(directory, args.port)
+        receiver = Receiver(directory, args.port)
+        try:
+            device.commission(
+                args.port, "interval_s=1 delay_s=5 fault_samples=2 max_rate_c_per_min=600"
+            )
+            broker.start()
+            receiver.start()
+            disturb(device, broker, random.Random(args.seed), args.minutes * 60)
+
+            device.kill()
+            device.power_on()
+            device.wait_line("Returned from app_main")
+
+            def drained():
+                s = device.status()
+                return s if s["readings"]["pending"] <= 1 and s["events"]["pending"] == 0 else None
+
+            status = wait_until(drained, "an empty device buffer", 120)
+            time.sleep(35)  # the receiver retries every 30 s at most
+        finally:
+            device.kill()
+            receiver.stop()
+            broker.stop()
+        next_seq = {
+            "reading": status["readings"]["next_seq"],
+            "event": status["events"]["next_seq"],
+        }
+        return 0 if check(receiver.db, next_seq) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
