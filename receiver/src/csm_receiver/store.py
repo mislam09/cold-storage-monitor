@@ -212,8 +212,8 @@ class Store:
             )
         return out
 
-    def first_unreceived(self, device: str, stream: str, log: str) -> Gap | None:
-        """The first gap that will not close by itself, but that the device can fill.
+    def unreceived(self, device: str, stream: str, log: str) -> list[Gap]:
+        """Gaps that will not close by themselves, but that the device can fill.
 
         A receiver that is new to a device misses everything the device still holds.
         """
@@ -221,7 +221,7 @@ class Store:
         (oldest,) = self._db.execute(
             "SELECT oldest_seq FROM log_state WHERE device = ? AND stream = ? AND log = ?", key
         ).fetchone()
-        return next((g for g in self._gaps(key, oldest) if g.reason == "unreceived"), None)
+        return [g for g in self._gaps(key, oldest) if g.reason == "unreceived"]
 
     def pauses(self, device: str, log: str, longer_than: int) -> tuple[list[Pause], int]:
         """Pauses in a readings log, and the number of restarts of unknown length.

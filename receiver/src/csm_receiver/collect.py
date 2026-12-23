@@ -6,11 +6,12 @@ import sys
 
 import paho.mqtt.client as mqtt
 
-from .store import InvalidRecord, Store
+from .store import Gap, InvalidRecord, Store
 
 log = logging.getLogger("csm-receiver")
 
 TOPICS = [("csm/+/reading", 1), ("csm/+/event", 1), ("csm/+/status", 0)]
+MAX_RANGES = 8  # that the firmware accepts in one request
 
 
 class Collector:
@@ -22,7 +23,7 @@ class Collector:
 
     def __init__(self, store: Store, client_id: str) -> None:
         self._store = store
-        self._suspects: dict[tuple[str, str, str], int] = {}
+        self._gaps_before: dict[tuple[str, str, str], list[Gap]] = {}
         self.client = mqtt.Client(
             mqtt.CallbackAPIVersion.VERSION2,
             client_id=client_id,
@@ -72,20 +73,19 @@ class Collector:
     def _recover(self, device: str, stream: str, record_log: str) -> None:
         """Asks for records that the broker acknowledged but never passed on.
 
-        A status can overtake readings that the broker is still sending. So the
-        gap must be there in two status messages in a row, without progress.
+        A status can overtake readings that the broker is still sending. So a gap
+        counts only if the status before showed it too, and nothing is requested
+        while all of them are closing from the front.
         """
         key = (device, stream, record_log)
-        gap = self._store.first_unreceived(*key)
-        if gap is None:
-            self._suspects.pop(key, None)
-        elif self._suspects.get(key) != gap.first:
-            self._suspects[key] = gap.first
-        else:
-            log.warning("%s: asking again for %ss %d..%d", device, stream, gap.first, gap.last)
-            self.client.publish(
-                f"csm/{device}/resend", f"{stream} {record_log} {gap.first} {gap.last}", qos=1
-            )
+        before = self._gaps_before.get(key, [])
+        gaps = self._gaps_before[key] = self._store.unreceived(*key)
+        known = [g for g in gaps if any(b.first <= g.first <= b.last for b in before)]
+        if not {g.first for g in known} & {b.first for b in before}:
+            return
+        ranges = " ".join(f"{g.first}-{g.last}" for g in known[:MAX_RANGES])
+        log.warning("%s: asking again for %ss %s", device, stream, ranges)
+        self.client.publish(f"csm/{device}/resend", f"{stream} {record_log} {ranges}", qos=1)
 
 
 def describe_alert(device: str, moment: str | None, event: dict) -> str | None:

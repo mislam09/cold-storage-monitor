@@ -87,7 +87,7 @@ def test_records_before_the_first_received_one_are_missing(store):
     store.update_status(DEVICE, status(oldest=3, following=9, undelivered_from=7))
     assert only_log(store).received == 0
     assert only_log(store).gaps == (Gap(3, 6, "unreceived"), Gap(7, 8, "waiting"))
-    assert store.first_unreceived(DEVICE, "event", "ee") == Gap(3, 6, "unreceived")
+    assert store.unreceived(DEVICE, "event", "ee") == [Gap(3, 6, "unreceived")]
     store.add(DEVICE, "reading", reading(5))
     assert only_log(store).gaps == (
         Gap(3, 4, "unreceived"),
@@ -106,7 +106,7 @@ def test_gap_at_the_oldest_record_is_found(store):
     for seq in (1, 2, 3, 5):
         store.add(DEVICE, "reading", reading(seq))
     store.update_status(DEVICE, status(oldest=4, following=6, undelivered_from=6))
-    assert store.first_unreceived(DEVICE, "reading", "aa") == Gap(4, 4, "unreceived")
+    assert store.unreceived(DEVICE, "reading", "aa") == [Gap(4, 4, "unreceived")]
 
 
 def test_late_backlog_closes_the_gap(store):
