@@ -275,6 +275,32 @@ void test_only_changes_that_matter_later_are_stored() {
                                                          "\"delay_s\":300,\"fault_samples\":3,\"interval_s\":600}"));
 }
 
+// Without the interval the receiver cannot tell a pause from a long interval. A
+// configuration event may be gone: the log it named was replaced, or newer events
+// have overwritten it.
+void test_every_readings_log_has_a_known_interval() {
+    Rig r;
+    r.minutes(1, 9000);
+    for (uint8_t& cell : r.world.reading_flash.cells()) cell = 0x5A;
+    r.restart();
+    r.restart();
+    r.minutes(1, 9000);
+    char expected[80];
+    std::snprintf(expected, sizeof expected, "\"readings_log\":\"%08x\",\"reading\":0,\"type\":\"config\"",
+                  static_cast<unsigned>(r.d->readings.log_id()));
+    r.restart();
+    r.minutes(1, 9000);
+    TEST_ASSERT_EQUAL_UINT32(1, r.deliver().count_events(expected));
+    TEST_ASSERT_EQUAL_UINT32(2, r.world.broker.count_events("\"type\":\"config\""));
+
+    r.d->monitor.on_time_sync(1000, kEpochMs);
+    r.minutes(10, 9000);
+    Broker& b = r.deliver();
+    TEST_ASSERT_EQUAL_UINT32(1, b.count_events("\"type\":\"time\""));
+    TEST_ASSERT_EQUAL_UINT32(1, b.count_events("\"type\":\"alert\""));
+    TEST_ASSERT_EQUAL_UINT32(b.events.size(), b.count_events("\"interval_s\":60}"));
+}
+
 void test_dead_flash_does_not_stop_alerting() {
     Rig r(0);
     r.world.reading_flash.fail_writes = r.world.event_flash.fail_writes = true;
@@ -308,6 +334,7 @@ int main() {
     RUN_TEST(test_shorter_delay_does_not_apply_to_a_door_opening_before_the_change);
     RUN_TEST(test_configuration_that_changed_during_the_restart);
     RUN_TEST(test_only_changes_that_matter_later_are_stored);
+    RUN_TEST(test_every_readings_log_has_a_known_interval);
     RUN_TEST(test_dead_flash_does_not_stop_alerting);
     return UNITY_END();
 }

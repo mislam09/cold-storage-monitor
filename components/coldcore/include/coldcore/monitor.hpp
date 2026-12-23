@@ -90,6 +90,8 @@ private:
     Reading last_;
     bool has_last_ = false;
     uint32_t last_seq_ = 0;
+    // An event says which interval holds in the present readings log.
+    bool log_named_ = false;
     uint32_t unsaved_ = 0;
 };
 

@@ -33,6 +33,11 @@ start-up that the saved settings differ from those in the newest event, it finis
 the old readings first and then stores the change. This covers a restart in the
 moment of the change, and settings that were lost and fell back to the defaults.
 
+The receiver needs the interval to tell a pause from a long interval. Every event
+message contains it, because the configuration event may be overwritten by the time a
+new receiver connects. If the readings log is replaced after damage, its first
+reading causes a new configuration event.
+
 ## Flash log
 
 Each 4 KB sector has a header (generation, first sequence number, erase count,

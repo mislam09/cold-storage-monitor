@@ -141,7 +141,7 @@ size_t encode_event(uint32_t log_id, uint32_t seq, const Event& e, char* out, si
     if (e.kind == EventKind::kTimeSync) {
         json.text("type", "time").number("step_s", e.clock_step_s);
         if (e.clock_was_confirmed) json.flag("was_confirmed", true);
-        json.end();
+        json.number("interval_s", e.interval_s).end();
         return json.length();
     }
     if (e.kind == EventKind::kConfig) {
@@ -175,7 +175,7 @@ size_t encode_event(uint32_t log_id, uint32_t seq, const Event& e, char* out, si
     if (changed & mask_of(Condition::kLow)) {
         json.temperature("low_c", e.rules.low).temperature("low_peak_c", e.state.peak[1]);
     }
-    json.end();
+    json.number("interval_s", e.interval_s).end();
     return json.length();
 }
 

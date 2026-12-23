@@ -317,8 +317,12 @@ void test_largest_messages_fit() {
     TEST_ASSERT_GREATER_THAN(0, encode_reading(UINT32_MAX, UINT32_MAX, reading, out, sizeof out));
     TEST_ASSERT_GREATER_THAN(0, encode_event(UINT32_MAX, UINT32_MAX, event, out, sizeof out));
     TEST_ASSERT_EQUAL(0, encode_event(UINT32_MAX, UINT32_MAX, event, out, 100));
-    event.kind = EventKind::kConfig;
-    TEST_ASSERT_GREATER_THAN(0, encode_event(UINT32_MAX, UINT32_MAX, event, out, sizeof out));
+    for (const EventKind kind : {EventKind::kConfig, EventKind::kTimeSync}) {
+        event.kind = kind;
+        event.clock_step_s = INT32_MIN;
+        event.clock_was_confirmed = true;
+        TEST_ASSERT_GREATER_THAN(0, encode_event(UINT32_MAX, UINT32_MAX, event, out, sizeof out));
+    }
 }
 
 void test_message_format() {

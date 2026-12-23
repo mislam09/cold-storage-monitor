@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from .collect import Collector, configure_logging, describe_event
-from .store import Pause, Store
+from .store import MAX_INTERVAL_S, PAUSE_INTERVALS, LogReport, Pause, Store
 
 
 def _time(moment: int) -> str:
@@ -55,6 +55,7 @@ def _report(args: argparse.Namespace) -> int:
             print("  complete")
         if r.stream == "reading":
             _print_pauses(*store.pauses(r.device, r.log))
+            _print_unknown_interval(r, store.interval_known_from(r.device, r.log))
             for after, step_s in store.disputed_steps(r.device, r.log):
                 print(
                     f"  clock moved by {step_s:+d} s after number {after}, against an earlier"
@@ -80,6 +81,14 @@ def _print_pauses(pauses: list[Pause], unknown: int) -> None:
         print(f"  no reading for {length} {where}: {reason}")
     if unknown:
         print(f"  restarts before the clock was set, pause of unknown length: {unknown}")
+
+
+def _print_unknown_interval(r: LogReport, known_from: int | None) -> None:
+    if not r.received or (known_from is not None and known_from <= r.first):
+        return
+    before, there = ("", "") if known_from is None else (f" before number {known_from}", " there")
+    limit = timedelta(seconds=PAUSE_INTERVALS * MAX_INTERVAL_S)
+    print(f"  sampling interval unknown{before}: pauses up to {limit} are not listed{there}")
 
 
 def _alerts(args: argparse.Namespace) -> int:

@@ -1,7 +1,9 @@
 import json
+import sys
 
 import pytest
 
+from csm_receiver import cli
 from csm_receiver.collect import describe_event
 from csm_receiver.store import Gap, InvalidRecord, Pause, Store
 
@@ -56,6 +58,15 @@ def test_same_number_with_other_content_is_a_conflict(store):
     assert store.add(DEVICE, "reading", reading(1, temp_c=9.0)) == "conflict"
     assert only_log(store).conflicts == 1
     assert next(store.readings())[6] == 4.0
+
+
+def test_same_record_with_a_new_field_is_a_duplicate(store):
+    # The device was updated before the first copy was acknowledged.
+    store.add(DEVICE, "event", time_event(1, 1, 5, 1790000000))
+    updated = time_event(1, 1, 5, 1790000000, interval_s=60)
+    assert store.add(DEVICE, "event", updated) == "duplicate"
+    other = time_event(1, 1, 6, 1790000000, interval_s=60)
+    assert store.add(DEVICE, "event", other) == "conflict"
 
 
 def test_streams_logs_and_devices_have_separate_numbers(store):
@@ -239,6 +250,39 @@ def test_pauses_are_reported_even_if_numbering_is_complete(store):
         ],
         1,
     )
+
+
+def test_any_event_tells_the_interval(store):
+    # A new receiver, and the configuration event was overwritten on the device.
+    for seq, second in enumerate((0, 1800, 3600, 5400, 5460), start=1):
+        store.add(DEVICE, "reading", reading(seq, up_ms=1000 * second + 5))
+    assert store.interval_known_from(DEVICE, "aa") is None
+    store.add(DEVICE, "event", time_event(251, 1, 3_700_000, 1790000000, after=3, interval_s=60))
+    assert store.interval_known_from(DEVICE, "aa") == 3
+    assert store.pauses(DEVICE, "aa") == ([Pause(3, 1789999900, 1800, False)], 0)
+    store.add(DEVICE, "event", config_event(1, after=0, interval_s=60))
+    assert store.interval_known_from(DEVICE, "aa") == 1
+    assert [p.after for p in store.pauses(DEVICE, "aa")[0]] == [1, 2, 3]
+
+
+def test_report_says_where_it_cannot_judge_pauses(store, monkeypatch, capsys, tmp_path):
+    def report():
+        monkeypatch.setattr(sys, "argv", ["csm-receiver", "report", "--db", str(tmp_path / "t.db")])
+        with pytest.raises(SystemExit) as end:
+            cli.main()
+        assert end.value.code == 0
+        return capsys.readouterr().out
+
+    note = "sampling interval unknown"
+    for seq in (1, 2, 3):
+        store.add(DEVICE, "reading", reading(seq, up_ms=seq * 1_800_000))
+    assert f"{note}: pauses up to 1:30:00 are not listed" in report()
+    store.add(DEVICE, "event", time_event(251, 1, 3_700_000, 1790000000, after=2, interval_s=60))
+    text = report()
+    assert f"{note} before number 2: pauses up to 1:30:00 are not listed there" in text
+    assert "no reading for 0:30:00 after number 2" in text
+    store.add(DEVICE, "event", config_event(1, after=0, interval_s=60))
+    assert note not in report()
 
 
 def test_the_configured_interval_is_not_a_pause(store):

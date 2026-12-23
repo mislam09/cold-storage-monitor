@@ -17,6 +17,7 @@ from itertools import pairwise, takewhile
 from pathlib import Path
 
 MAX_INTERVAL_S = 3600  # that the firmware accepts
+PAUSE_INTERVALS = 1.5  # two readings that are further apart have a pause between them
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS record (
@@ -215,7 +216,9 @@ class Store:
                 "SELECT body FROM record WHERE device = ? AND stream = ? AND log = ? AND seq = ?",
                 key,
             ).fetchone()
-            if stored != text:
+            # Firmware that was updated in between may send more fields.
+            before = json.loads(stored)
+            if not (before.items() <= body.items() or body.items() <= before.items()):
                 self._db.execute(
                     "INSERT INTO conflict VALUES (?, ?, ?, ?, ?, ?)", (*key, text, now)
                 )
@@ -310,16 +313,8 @@ class Store:
         about the time in which the device took none. A pause is a distance of more
         than one and a half intervals between two consecutive readings.
         """
-        changes = deque(
-            self._db.execute(
-                "SELECT json_extract(body, '$.reading'), json_extract(body, '$.interval_s')"
-                " FROM record WHERE device = ? AND stream = 'event'"
-                " AND json_extract(body, '$.type') = 'config'"
-                " AND json_extract(body, '$.readings_log') = ? ORDER BY boot, seq",
-                (device, log),
-            )
-        )
-        # Until the first configuration event is here, only what no interval explains.
+        changes = deque(self._intervals(device, log))
+        # As long as the interval is unknown, only what no interval explains.
         interval = MAX_INTERVAL_S
         pauses, unknown = [], 0
         clock = _Clock(self._db)
@@ -347,9 +342,29 @@ class Store:
             else:
                 unknown += 1
                 continue
-            if seconds > 1.5 * longest:
+            if seconds > PAUSE_INTERVALS * longest:
                 pauses.append(Pause(seq, start, round(seconds), boot != next_boot))
         return pauses, unknown
+
+    def interval_known_from(self, device: str, log: str) -> int | None:
+        """The first reading after which `pauses` knows the interval."""
+        after, _ = next(iter(self._intervals(device, log)), (None, None))
+        return None if after is None else after + 1
+
+    def _intervals(self, device: str, log: str) -> list[tuple[int, int]]:
+        """Pairs of a number and the interval that holds for the readings after it.
+
+        A configuration event changes the interval after its reading. At any other
+        event the interval did not change, so it held at that reading already.
+        """
+        return self._db.execute(
+            "SELECT json_extract(body, '$.reading') - (json_extract(body, '$.type') != 'config'),"
+            " json_extract(body, '$.interval_s') FROM record"
+            " WHERE device = ? AND stream = 'event'"
+            " AND json_extract(body, '$.interval_s') IS NOT NULL"
+            " AND json_extract(body, '$.readings_log') = ? ORDER BY boot, seq",
+            (device, log),
+        ).fetchall()
 
     def disputed_steps(self, device: str, log: str) -> list[tuple[int, int]]:
         """Clock steps in a readings log against a time that was confirmed before.
@@ -474,6 +489,8 @@ def _check_content(stream: str, body: dict) -> None:
     if "readings_log" in body:
         _log_id(body, "readings_log")
         _integer(body, "reading")
+    if "interval_s" in body:
+        _integer(body, "interval_s")
     if "step_s" in body and (type(body["step_s"]) is not int or not abs(body["step_s"]) < 2**32):
         raise InvalidRecord("step_s is not a valid number")
     if "was_confirmed" in body and (body["was_confirmed"] is not True or "step_s" not in body):

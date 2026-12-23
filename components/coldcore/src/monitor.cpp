@@ -69,7 +69,8 @@ uint32_t Monitor::start(const Options& options, const Config& config) {
         config_.interval_s = newest.interval_s;
         // Otherwise the readings partition was lost, and everything in the
         // present log is newer than the event.
-        if (newest.readings_log == readings_.log_id()) {
+        log_named_ = newest.readings_log == readings_.log_id();
+        if (log_named_) {
             from = std::max(from, newest.reading_seq);
             last_seq_ = newest.reading_seq;
         }
@@ -121,6 +122,9 @@ bool Monitor::on_sample(const SensorResult& raw, uint64_t up_ms) {
     const ReadingBytes bytes = pack(reading);
     const uint32_t seq = readings_.append(bytes.data());
     if (seq == 0) ++unsaved_;
+    // The first reading of a new log. Not done at start-up, because an empty log
+    // has another id after every restart.
+    if (seq != 0 && !log_named_) append_config_event(up_ms);
     evaluate(reading, seq == 0 ? last_seq_ : seq);
     last_ = reading;
     has_last_ = true;
@@ -170,6 +174,7 @@ void Monitor::append_event(Event& event) {
     event.state = state_;
     event.simulated = options_.simulated;
     if (events_.append(pack(event).data()) == 0) ++unsaved_;
+    log_named_ = true;
 }
 
 }  // namespace csm

@@ -182,7 +182,9 @@ tasks, and what happens when each queue is full.
   client that sends the same request. It starts after the second status message,
   which takes one to two minutes.
 - There is no battery. While the power is off nothing is measured. `report` lists
-  such pauses if they are longer than one and a half sampling intervals.
+  such pauses if they are longer than one and a half sampling intervals. If it does not
+  know the interval, for example because the events of that time are overwritten, it says
+  so and lists only pauses of more than 90 minutes there.
 - A reading that is damaged in flash is lost. `report` names it.
 - Dates are only as good as the time server. A single wrong answer is corrected by the
   next right one. If the device restarts before that, or the server gives the same wrong
