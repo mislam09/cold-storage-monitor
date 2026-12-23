@@ -190,6 +190,83 @@ void test_overwritten_while_in_flight() {
     TEST_ASSERT_EQUAL_UINT32(stats.next_seq - stats.oldest_seq, stats.pending);
 }
 
+void test_records_lost_by_the_broker_are_sent_again() {
+    Rig r;
+    for (int i = 0; i < 20; ++i) r.sample(i == 7 ? 9000 : 4000);
+    r.d->pump(r.now_ms);
+    Broker& broker = r.world.broker;
+    TEST_ASSERT_EQUAL_UINT32(0, r.d->readings.stats().pending);
+    const auto readings = broker.readings;
+    const auto events = broker.events;
+    TEST_ASSERT_EQUAL_UINT32(2, events.size());
+    for (uint32_t seq = 5; seq <= 16; ++seq) broker.readings.erase(seq);
+    broker.events.erase(1);
+
+    r.d->uplink.resend({Stream::kReading, r.d->readings.log_id(), 5, 16});
+    r.d->uplink.resend({Stream::kEvent, r.d->events.log_id(), 1, 1});
+    r.d->pump(r.now_ms);
+    TEST_ASSERT_TRUE(readings == broker.readings);
+    TEST_ASSERT_TRUE(events == broker.events);
+    TEST_ASSERT_EQUAL_UINT32(0, broker.duplicates);
+    TEST_ASSERT_EQUAL_UINT32(0, r.world.reading_flash.illegal_writes);
+}
+
+void test_resend_requests_are_limited_to_what_exists() {
+    Rig r;
+    for (int i = 0; i < 6; ++i) r.sample();
+    r.d->pump(r.now_ms);
+    const size_t before = r.d->transport.sent.size();
+    r.d->uplink.resend({Stream::kReading, r.d->readings.log_id() + 1, 1, 6});
+    r.d->uplink.resend({Stream::kReading, r.d->readings.log_id(), 5, 2});
+    r.d->uplink.resend({Stream::kEvent, r.d->events.log_id(), 1, 6});
+    r.tick();
+    TEST_ASSERT_EQUAL(before, r.d->transport.sent.size());
+    r.d->uplink.resend({Stream::kReading, r.d->readings.log_id(), 0, UINT32_MAX});
+    r.d->pump(r.now_ms);
+    TEST_ASSERT_EQUAL(before + 6, r.d->transport.sent.size());
+}
+
+void test_resend_waits_for_the_backlog_and_ends_with_the_session() {
+    Rig r;
+    for (int i = 0; i < 4; ++i) r.sample();
+    r.d->pump(r.now_ms);
+    r.d->uplink.on_closed(r.now_ms);
+    for (int i = 0; i < 9; ++i) r.sample();
+    r.tick(2000);
+    r.d->uplink.on_connected(r.now_ms);
+    r.d->uplink.resend({Stream::kReading, r.d->readings.log_id(), 1, 4});
+    const size_t before = r.d->transport.sent.size();
+    r.tick();
+    for (int i = 0; i < 9; ++i) {
+        r.ack_one();
+        r.tick();
+    }
+    // Newest reading, backlog 5 to 12, then the first requested ones.
+    TEST_ASSERT_EQUAL_UINT32(13, r.seq_of(before));
+    for (uint32_t i = 1; i <= 8; ++i) TEST_ASSERT_EQUAL_UINT32(4 + i, r.seq_of(before + i));
+    TEST_ASSERT_EQUAL_UINT32(1, r.seq_of(before + 9));
+
+    r.d->uplink.on_closed(r.now_ms);
+    const size_t closed_at = r.d->transport.sent.size();
+    r.tick(5000);
+    r.d->uplink.on_connected(r.now_ms);
+    r.tick();
+    TEST_ASSERT_EQUAL(closed_at, r.d->transport.sent.size());
+}
+
+void test_resend_text() {
+    ResendRequest q;
+    TEST_ASSERT_TRUE(parse_resend("event 098932b7 8 12", q));
+    TEST_ASSERT_TRUE(q.stream == Stream::kEvent);
+    TEST_ASSERT_EQUAL_HEX32(0x098932b7, q.log_id);
+    TEST_ASSERT_EQUAL_UINT32(8, q.first);
+    TEST_ASSERT_EQUAL_UINT32(12, q.last);
+    for (const char* text : {"", "reading", "reading aa 1", "reading aa 1 2 3", "reading aa 1 2 ", "status aa 1 2",
+                             "reading xy 1 2", "reading aa -1 2", "reading aa 1 4294967296", "reading 1aaaaaaaa 1 2"}) {
+        TEST_ASSERT_FALSE_MESSAGE(parse_resend(text, q), text);
+    }
+}
+
 void test_largest_messages_fit() {
     Reading reading{{UINT32_MAX, (1ull << 48) - 1, UINT32_MAX}, SensorStatus::kImplausibleRate, 0, true};
     Event event;
@@ -233,6 +310,10 @@ int main() {
     RUN_TEST(test_no_attempt_while_the_link_is_down);
     RUN_TEST(test_backoff_grows_is_capped_and_resets_only_on_an_ack);
     RUN_TEST(test_overwritten_while_in_flight);
+    RUN_TEST(test_records_lost_by_the_broker_are_sent_again);
+    RUN_TEST(test_resend_requests_are_limited_to_what_exists);
+    RUN_TEST(test_resend_waits_for_the_backlog_and_ends_with_the_session);
+    RUN_TEST(test_resend_text);
     RUN_TEST(test_largest_messages_fit);
     RUN_TEST(test_message_format);
     return UNITY_END();

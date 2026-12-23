@@ -26,6 +26,7 @@ using ConfigText = char[csm::kConfigTextMax];
 class MqttTransport final : public csm::Transport {
 public:
     static constexpr UBaseType_t kEventQueueLength = 16;
+    static constexpr UBaseType_t kResendQueueLength = 2;  // one per stream
     static constexpr int kStackBytes = 6144;
     static constexpr int kPriority = 6;
 
@@ -46,6 +47,8 @@ public:
     bool wait_event(TransportEvent& event, TickType_t ticks);
     // Fetches the newest configuration text received, if any.
     bool take_config(ConfigText& text);
+    // Fetches the next request to send records again, if any.
+    bool take_resend(csm::ResendRequest& request);
     // Ends a wait_event() early. Does nothing if the queue is full, because then
     // the waiter is busy already.
     void wake();
@@ -61,6 +64,7 @@ private:
 
     static void on_event(void* self, esp_event_base_t base, int32_t id, void* data);
     void post(TransportEvent::Kind kind, int token = 0);
+    void on_message(const esp_mqtt_event_t& event);
 
     esp_mqtt_client_handle_t client_ = nullptr;
     bool started_ = false;
@@ -75,10 +79,15 @@ private:
     uint8_t config_storage_[sizeof(ConfigText)];
     QueueHandle_t config_ = nullptr;
 
+    StaticQueue_t resend_control_;
+    uint8_t resend_storage_[kResendQueueLength * sizeof(csm::ResendRequest)];
+    QueueHandle_t resend_ = nullptr;
+
     char topic_reading_[kTopicMax];
     char topic_event_[kTopicMax];
     char topic_status_[kTopicMax];
     char topic_online_[kTopicMax];
     char topic_config_set_[kTopicMax];
     char topic_config_state_[kTopicMax];
+    char topic_resend_[kTopicMax];
 };

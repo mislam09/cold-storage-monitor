@@ -1,8 +1,33 @@
 #include "coldcore/uplink.hpp"
 
 #include <algorithm>
+#include <charconv>
 
 namespace csm {
+namespace {
+
+std::string_view take_word(std::string_view& text) {
+    const size_t end = std::min(text.find(' '), text.size());
+    const std::string_view word = text.substr(0, end);
+    text.remove_prefix(std::min(end + 1, text.size()));
+    return word;
+}
+
+bool parse_number(std::string_view word, int base, uint32_t& out) {
+    const char* end = word.data() + word.size();
+    const auto [stop, error] = std::from_chars(word.data(), end, out, base);
+    return error == std::errc{} && stop == end;
+}
+
+}  // namespace
+
+bool parse_resend(std::string_view text, ResendRequest& out) {
+    const std::string_view stream = take_word(text);
+    if (stream != "reading" && stream != "event") return false;
+    out.stream = stream == "event" ? Stream::kEvent : Stream::kReading;
+    return parse_number(take_word(text), 16, out.log_id) && parse_number(take_word(text), 10, out.first) &&
+           parse_number(text, 10, out.last);
+}
 
 size_t Uplink::in_flight() const {
     return static_cast<size_t>(
@@ -31,6 +56,8 @@ void Uplink::on_closed(uint64_t now_ms) {
 void Uplink::drop_session(uint64_t now_ms) {
     transport_.close();
     window_.fill({});
+    requested_events_ = Range{};
+    requested_readings_ = Range{};
     state_ = State::kWaiting;
     retry_at_ms_ = now_ms + backoff_.next_delay_ms(random_);
 }
@@ -47,6 +74,14 @@ void Uplink::on_ack(int token) {
         backoff_.reset();
         return;
     }
+}
+
+void Uplink::resend(const ResendRequest& request) {
+    const bool event = request.stream == Stream::kEvent;
+    FlashLog& log = event ? events_ : readings_;
+    if (state_ != State::kOnline || request.log_id != log.log_id()) return;
+    (event ? requested_events_ : requested_readings_) =
+        Range{std::max(request.first, log.oldest_seq()), std::min(request.last, log.next_seq() - 1)};
 }
 
 void Uplink::tick(uint64_t now_ms, bool link_up) {
@@ -96,7 +131,10 @@ void Uplink::fill_window(uint64_t now_ms) {
                is_in_flight(Stream::kReading, seq)) {
             backlog_cursor_ = seq + 1;
         }
-        if (seq == 0) return;
+        if (seq == 0) {
+            if (!send_requested(now_ms)) return;
+            continue;
+        }
         if (!send_reading(seq, bytes, now_ms)) return;
         backlog_cursor_ = seq + 1;
     }
@@ -105,12 +143,32 @@ void Uplink::fill_window(uint64_t now_ms) {
 bool Uplink::send_event(uint64_t now_ms) {
     EventBytes bytes;
     const uint32_t seq = events_.next_pending(event_cursor_, bytes.data());
-    if (seq == 0) return false;
-    const size_t len =
-        encode_event(events_.log_id(), seq, unpack(bytes), message_.data(), message_.size());
-    if (!send(Stream::kEvent, seq, len, now_ms)) return false;
+    if (seq == 0 || !send_event(seq, bytes, now_ms)) return false;
     event_cursor_ = seq + 1;
     return true;
+}
+
+bool Uplink::send_event(uint32_t seq, const EventBytes& bytes, uint64_t now_ms) {
+    const size_t len =
+        encode_event(events_.log_id(), seq, unpack(bytes), message_.data(), message_.size());
+    return send(Stream::kEvent, seq, len, now_ms);
+}
+
+// Records that are in flight or no longer readable are skipped.
+bool Uplink::send_requested(uint64_t now_ms) {
+    while (requested_events_.next <= requested_events_.last) {
+        const uint32_t seq = requested_events_.next++;
+        EventBytes bytes;
+        if (is_in_flight(Stream::kEvent, seq) || !events_.read(seq, bytes.data())) continue;
+        return send_event(seq, bytes, now_ms);
+    }
+    while (requested_readings_.next <= requested_readings_.last) {
+        const uint32_t seq = requested_readings_.next++;
+        ReadingBytes bytes;
+        if (is_in_flight(Stream::kReading, seq) || !readings_.read(seq, bytes.data())) continue;
+        return send_reading(seq, bytes, now_ms);
+    }
+    return false;
 }
 
 bool Uplink::send_reading(uint32_t seq, const ReadingBytes& bytes, uint64_t now_ms) {

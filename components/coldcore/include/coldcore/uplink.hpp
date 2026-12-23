@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <string_view>
 
 #include "coldcore/backoff.hpp"
 #include "coldcore/flash_log.hpp"
@@ -10,6 +11,18 @@
 namespace csm {
 
 enum class Stream : uint8_t { kEvent, kReading };
+
+// A receiver asks for records that the broker acknowledged and then lost.
+struct ResendRequest {
+    Stream stream = Stream::kReading;
+    uint32_t log_id = 0;
+    uint32_t first = 0;
+    uint32_t last = 0;
+};
+
+// Text form: "reading 098932b7 8 12", with the log id in hexadecimal. Returns
+// false if `text` is anything else.
+bool parse_resend(std::string_view text, ResendRequest& out);
 
 // One broker session at a time. open() only starts the attempt; the owner
 // reports the outcome through Uplink::on_connected or on_closed. After close()
@@ -29,8 +42,9 @@ public:
 // session. The receiver drops duplicates by (log id, sequence number).
 //
 // Order of service: events, then the newest reading, then the backlog from the
-// oldest reading up. The backlog may not use the last kReserved places in the
-// window, so an event or a live reading never waits behind it.
+// oldest reading up, then records that a receiver asked for again. The last two
+// may not use the last kReserved places in the window, so an event or a live
+// reading never waits behind them.
 class Uplink {
 public:
     static constexpr size_t kWindow = 8;
@@ -53,6 +67,10 @@ public:
     void on_connected(uint64_t now_ms);
     void on_closed(uint64_t now_ms);
     void on_ack(int token);
+    // Sends the requested records again as far as the log still holds them. A
+    // new request for the same stream replaces the old one. A request ends with
+    // the session; the receiver repeats it if something is still missing.
+    void resend(const ResendRequest& request);
 
     // Opens a session when one is due, detects a stalled one and fills the
     // window. Call after every event and at least once a second.
@@ -71,9 +89,16 @@ private:
         uint64_t sent_ms = 0;
     };
 
+    struct Range {
+        uint32_t next = 1;
+        uint32_t last = 0;
+    };
+
     void drop_session(uint64_t now_ms);
     void fill_window(uint64_t now_ms);
     bool send_event(uint64_t now_ms);
+    bool send_requested(uint64_t now_ms);
+    bool send_event(uint32_t seq, const EventBytes& bytes, uint64_t now_ms);
     bool send_reading(uint32_t seq, const ReadingBytes& bytes, uint64_t now_ms);
     bool send(Stream stream, uint32_t seq, size_t len, uint64_t now_ms);
     bool is_in_flight(Stream stream, uint32_t seq) const;
@@ -91,6 +116,8 @@ private:
     uint32_t event_cursor_ = 0;
     uint32_t backlog_cursor_ = 0;
     uint32_t live_cursor_ = 0;
+    Range requested_events_;
+    Range requested_readings_;
     Counters counters_;
     std::array<char, kMessageMax> message_{};
 };

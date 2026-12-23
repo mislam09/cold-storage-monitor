@@ -1,5 +1,7 @@
 #include "status.hpp"
 
+#include <algorithm>
+
 #include "coldcore/json.hpp"
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
@@ -23,10 +25,14 @@ const char* reset_reason() {
 
 void write_log(csm::JsonWriter& json, const char* key, csm::FlashLog& log) {
     const csm::FlashLog::Stats s = log.stats();
+    uint8_t payload[csm::FlashLog::kMaxPayload];
+    const uint32_t undelivered = log.next_pending(0, payload);
     json.begin(key)
         .hex("log", s.log_id)
         .number("oldest_seq", s.oldest_seq)
         .number("next_seq", s.next_seq)
+        // Below this number everything has been acknowledged by the broker.
+        .number("undelivered_from", undelivered == 0 ? s.next_seq : std::min(undelivered, s.next_seq))
         .number("pending", s.pending)
         .number("capacity", s.capacity)
         .number("overwritten", s.overwritten)

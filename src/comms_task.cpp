@@ -45,6 +45,8 @@ void CommsTask::run() {
             }
         }
         handle_config();
+        csm::ResendRequest request;
+        while (transport_.take_resend(request)) uplink_.resend(request);
         network_tick(now_ms);
         uplink_.tick(now_ms, network_up() && transport_.configured());
         if (uplink_.online() && now_ms >= next_status_ms) {

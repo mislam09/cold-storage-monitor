@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <string_view>
 
 #include "esp_log.h"
 
@@ -16,6 +17,7 @@ constexpr int kLibraryResendMs = 60000;
 void MqttTransport::init(Settings& settings, const char* device_id, bool simulated) {
     events_ = xQueueCreateStatic(kEventQueueLength, sizeof(TransportEvent), events_storage_, &events_control_);
     config_ = xQueueCreateStatic(1, sizeof(ConfigText), config_storage_, &config_control_);
+    resend_ = xQueueCreateStatic(kResendQueueLength, sizeof(csm::ResendRequest), resend_storage_, &resend_control_);
 
     std::snprintf(topic_reading_, kTopicMax, "csm/%s/reading", device_id);
     std::snprintf(topic_event_, kTopicMax, "csm/%s/event", device_id);
@@ -23,6 +25,7 @@ void MqttTransport::init(Settings& settings, const char* device_id, bool simulat
     std::snprintf(topic_online_, kTopicMax, "csm/%s/online", device_id);
     std::snprintf(topic_config_set_, kTopicMax, "csm/%s/config/set", device_id);
     std::snprintf(topic_config_state_, kTopicMax, "csm/%s/config/state", device_id);
+    std::snprintf(topic_resend_, kTopicMax, "csm/%s/resend", device_id);
 
     char uri[Settings::kTextMax];
     if (!settings.get("broker", uri)) {
@@ -85,6 +88,7 @@ void MqttTransport::publish_config_state(const char* payload, size_t len) {
 void MqttTransport::announce_online() {
     esp_mqtt_client_publish(client_, topic_online_, "1", 1, 0, 1);
     esp_mqtt_client_subscribe_single(client_, topic_config_set_, 1);
+    esp_mqtt_client_subscribe_single(client_, topic_resend_, 1);
 }
 
 void MqttTransport::post(TransportEvent::Kind kind, int token) {
@@ -109,23 +113,32 @@ void MqttTransport::on_event(void* self, esp_event_base_t, int32_t id, void* dat
         case MQTT_EVENT_PUBLISHED:
             transport.post(TransportEvent::Kind::kAck, event.msg_id);
             break;
-        case MQTT_EVENT_DATA: {
-            // The only subscription is the configuration topic.
-            ConfigText text{};
-            const bool whole = event.current_data_offset == 0 && event.data_len == event.total_data_len;
-            if (!whole || event.data_len >= static_cast<int>(sizeof text)) {
-                ESP_LOGW(kTag, "configuration message ignored: too long");
-                break;
-            }
-            std::memcpy(text, event.data, static_cast<size_t>(event.data_len));
-            // One place: a newer command replaces one that was not read yet.
-            xQueueOverwrite(transport.config_, &text);
-            transport.wake();
+        case MQTT_EVENT_DATA:
+            transport.on_message(event);
             break;
-        }
         default:
             break;
     }
+}
+
+void MqttTransport::on_message(const esp_mqtt_event_t& event) {
+    ConfigText text{};
+    const bool whole = event.current_data_offset == 0 && event.data_len == event.total_data_len;
+    if (!whole || event.data_len >= static_cast<int>(sizeof text)) {
+        ESP_LOGW(kTag, "message ignored: too long");
+        return;
+    }
+    std::memcpy(text, event.data, static_cast<size_t>(event.data_len));
+    const std::string_view topic(event.topic, static_cast<size_t>(event.topic_len));
+    if (topic == topic_config_set_) {
+        // One place: a newer command replaces one that was not read yet.
+        xQueueOverwrite(config_, &text);
+    } else {
+        csm::ResendRequest request;
+        // If the queue is full the request is dropped. The receiver repeats it.
+        if (csm::parse_resend(text, request)) xQueueSend(resend_, &request, 0);
+    }
+    wake();
 }
 
 void MqttTransport::wake() {
@@ -136,6 +149,10 @@ void MqttTransport::wake() {
 bool MqttTransport::wait_event(TransportEvent& event, TickType_t ticks) {
     if (xQueueReceive(events_, &event, ticks) != pdTRUE) return false;
     return event.kind != TransportEvent::Kind::kWake && event.session == session_;
+}
+
+bool MqttTransport::take_resend(csm::ResendRequest& request) {
+    return xQueueReceive(resend_, &request, 0) == pdTRUE;
 }
 
 bool MqttTransport::take_config(ConfigText& text) { return xQueueReceive(config_, &text, 0) == pdTRUE; }
