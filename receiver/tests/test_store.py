@@ -22,10 +22,13 @@ def reading(seq, *, boot=1, up_ms=None, log="aa", temp_c=4.0, **extra):
     return json.dumps(body).encode()
 
 
-def time_event(seq, boot, up_ms, ts):
-    return json.dumps(
-        {"log": "ee", "seq": seq, "boot": boot, "up_ms": up_ms, "ts": ts, "type": "time"}
-    ).encode()
+def time_event(seq, boot, up_ms, ts, *, after=0, step_s=0, log="aa"):
+    """The clock was set after reading `after` of readings log `log`."""
+    body = {
+        "log": f"e{log}", "seq": seq, "boot": boot, "up_ms": up_ms, "ts": ts, "type": "time",
+        "step_s": step_s, "readings_log": log, "reading": after,
+    }  # fmt: skip
+    return json.dumps(body).encode()
 
 
 def status(oldest, following, undelivered_from, log="aa"):
@@ -118,17 +121,29 @@ def test_late_backlog_closes_the_gap(store):
 def test_readings_before_time_sync_are_dated_later(store):
     store.add(DEVICE, "reading", reading(1, boot=1, up_ms=10_000))
     store.add(DEVICE, "reading", reading(2, boot=2, up_ms=10_000))
-    store.add(DEVICE, "event", time_event(1, boot=1, up_ms=70_000, ts=1790000060))
+    store.add(DEVICE, "event", time_event(1, boot=1, up_ms=70_000, ts=1790000060, after=1))
     first, second = store.readings()
     assert first[5] == 1790000000
     assert second[5] is None
 
 
-def test_newest_sync_corrects_a_wrong_clock(store):
-    store.add(DEVICE, "reading", reading(1, up_ms=20_000, ts=1700000010))
-    store.add(DEVICE, "event", time_event(1, 1, 10_000, 1700000000))
-    store.add(DEVICE, "event", time_event(2, 1, 30_000, 1790000020))
-    assert next(store.readings())[5] == 1790000010
+def test_clock_steps_correct_what_was_dated_before_them(store):
+    # The time server is right, then a year behind for a while, then right again.
+    year = 365 * 86400
+    store.add(DEVICE, "reading", reading(1, up_ms=10_000))
+    store.add(DEVICE, "event", time_event(1, 1, 20_000, 1790000020, after=1))
+    store.add(DEVICE, "reading", reading(2, up_ms=30_000, ts=1790000030))
+    store.add(DEVICE, "event", time_event(2, 1, 40_000, 1790000040 - year, after=2, step_s=-year))
+    store.add(DEVICE, "reading", reading(3, up_ms=50_000, ts=1790000050 - year))
+    alert = {
+        "log": "eaa", "seq": 3, "boot": 1, "up_ms": 50_000, "ts": 1790000050 - year,
+        "type": "alert", "raised": ["low"], "cleared": [], "reading": 3, "temp_c": 1.0,
+    }  # fmt: skip
+    store.add(DEVICE, "event", json.dumps(alert).encode())
+    store.add(DEVICE, "event", time_event(4, 1, 60_000, 1790000060, after=3, step_s=year))
+    store.add(DEVICE, "reading", reading(4, up_ms=70_000, ts=1790000070))
+    assert [r[5] - 1790000000 for r in store.readings()] == [10, 30, 50, 70]
+    assert next(store.alerts())[1] == 1790000050
 
 
 def test_pauses_are_reported_even_if_numbering_is_complete(store):
@@ -205,3 +220,23 @@ def test_records_survive_reopening(tmp_path):
     second = Store(tmp_path / "t.db")
     assert second.add(DEVICE, "reading", reading(1)) == "duplicate"
     second.close()
+
+
+def test_logs_with_the_same_boot_number_keep_their_own_time(store):
+    # The flash was erased between the two, so boot 1 exists twice.
+    for log, start in (("aa", 1790000000), ("bb", 1792592000)):
+        store.add(DEVICE, "reading", reading(1, log=log, up_ms=10_000))
+        store.add(DEVICE, "reading", reading(2, log=log, up_ms=70_000, ts=start + 70))
+        store.add(DEVICE, "event", time_event(1, 1, 40_000, start + 40, after=1, log=log))
+    assert [r[5] for r in store.readings()] == [
+        1790000010, 1790000070, 1792592010, 1792592070,
+    ]  # fmt: skip
+
+
+def test_time_from_the_device_is_kept_during_a_long_uptime(store):
+    # The crystal is 20 ppm fast. The device corrects that every hour and says so
+    # only in the readings.
+    start, month = 1790000000, 30 * 86400
+    store.add(DEVICE, "event", time_event(1, 1, 0, start))
+    store.add(DEVICE, "reading", reading(1, up_ms=round(month * 1000 * 1.00002), ts=start + month))
+    assert next(store.readings())[5] == start + month

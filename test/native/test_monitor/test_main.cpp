@@ -99,7 +99,7 @@ void test_reading_without_its_event_is_made_good_at_restart() {
     TEST_ASSERT_EQUAL_UINT32(2, r.d->events.next_seq());  // 1 is the first configuration
     r.restart();
     TEST_ASSERT_TRUE(r.d->monitor.alerts().active(Condition::kHigh));
-    TEST_ASSERT_EQUAL_UINT32(1, r.deliver().count_events("\"raised\":[\"high\"],\"cleared\":[],\"active\":[\"high\"],\"reading\":2"));
+    TEST_ASSERT_EQUAL_UINT32(1, r.deliver().count_events("\"reading\":2,\"type\":\"alert\",\"raised\":[\"high\"],\"cleared\":[],\"active\":[\"high\"]"));
 }
 
 void test_replay_is_bounded() {
@@ -166,6 +166,31 @@ void test_clock_steps() {
     TEST_ASSERT_EQUAL_UINT32(1, r.deliver().count_events("\"step_s\":-3601"));
 }
 
+void test_drift_of_a_long_outage_is_not_a_step() {
+    constexpr uint64_t kMonthMs = 30ull * 86400 * 1000;
+    Rig r;
+    r.d->monitor.on_time_sync(0, kEpochMs);
+    // 20 ppm in a month without a time server.
+    r.d->monitor.on_time_sync(kMonthMs, kEpochMs + static_cast<int64_t>(kMonthMs) - 51840);
+    TEST_ASSERT_EQUAL_UINT32(1, r.deliver().count_events("\"type\":\"time\""));
+    TEST_ASSERT_EQUAL_UINT32((kEpochMs + static_cast<int64_t>(kMonthMs) - 51840) / 1000, r.d->monitor.epoch_s(kMonthMs));
+    // The same difference after an hour means that one of the two was wrong.
+    r.d->monitor.on_time_sync(kMonthMs + 3600000, kEpochMs + static_cast<int64_t>(kMonthMs) + 3600000);
+    TEST_ASSERT_EQUAL_UINT32(1, r.deliver().count_events("\"step_s\":51"));
+}
+
+// Boot numbers start again after the flash was erased. The receiver needs the
+// log id to know which readings a time event belongs to.
+void test_events_name_the_readings_log() {
+    Rig r;
+    r.minutes(1, 4000);
+    r.d->monitor.on_time_sync(r.up_ms, kEpochMs);
+    char expected[64];
+    std::snprintf(expected, sizeof expected, "\"readings_log\":\"%08x\",\"reading\":1,\"type\":\"time\"",
+                  static_cast<unsigned>(r.d->readings.log_id()));
+    TEST_ASSERT_EQUAL_UINT32(1, r.deliver().count_events(expected));
+}
+
 void test_clock_step_does_not_disturb_alert_timing() {
     Rig r(300);
     r.d->monitor.on_time_sync(1000, kEpochMs);
@@ -229,7 +254,7 @@ void test_only_changes_that_matter_later_are_stored() {
     r.config.interval_s = 600;
     r.config.high = 5125;
     r.d->monitor.set_config(r.config, r.up_ms);
-    TEST_ASSERT_EQUAL_UINT32(1, r.deliver().count_events("\"up_ms\":420000,\"sim\":true,\"type\":\"config\",\"reading\":7,"
+    TEST_ASSERT_EQUAL_UINT32(1, r.deliver().count_events("\"reading\":7,\"type\":\"config\","
                                                          "\"high_c\":5.125,\"low_c\":2.000,\"hysteresis_c\":0.500,"
                                                          "\"delay_s\":300,\"fault_samples\":3,\"interval_s\":600}"));
 }
@@ -259,6 +284,8 @@ int main() {
     RUN_TEST(test_boot_number_never_repeats);
     RUN_TEST(test_readings_before_and_after_time_sync);
     RUN_TEST(test_clock_steps);
+    RUN_TEST(test_drift_of_a_long_outage_is_not_a_step);
+    RUN_TEST(test_events_name_the_readings_log);
     RUN_TEST(test_clock_step_does_not_disturb_alert_timing);
     RUN_TEST(test_tighter_limit_does_not_apply_to_readings_before_the_change);
     RUN_TEST(test_shorter_delay_does_not_apply_to_a_door_opening_before_the_change);

@@ -38,7 +38,7 @@ private:
 };
 
 // Largest message either encoder can produce.
-constexpr size_t kMessageMax = 384;
+constexpr size_t kMessageMax = 448;
 
 // Both return the length, or 0 if the buffer is too small.
 size_t encode_reading(uint32_t log_id, uint32_t seq, const Reading& reading, char* out, size_t size);

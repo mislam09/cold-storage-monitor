@@ -10,8 +10,10 @@ import json
 import re
 import sqlite3
 import time
+from collections import defaultdict
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 
 SCHEMA = """
@@ -52,17 +54,9 @@ CREATE TABLE IF NOT EXISTS log_state (
     PRIMARY KEY (device, stream, log)
 ) WITHOUT ROWID;
 
--- The clock of a boot, from its newest time event. A later synchronisation
--- replaces an earlier one, so readings taken under a wrong clock are corrected.
-CREATE VIEW IF NOT EXISTS boot_clock AS
-SELECT device, boot, ts * 1000 - up_ms AS offset_ms, MAX(seq)
-FROM record
-WHERE stream = 'event' AND ts IS NOT NULL AND json_extract(body, '$.type') = 'time'
-GROUP BY device, boot;
-
-CREATE VIEW IF NOT EXISTS dated_record AS
-SELECT r.*, COALESCE((r.up_ms + c.offset_ms) / 1000, r.ts) AS time
-FROM record r LEFT JOIN boot_clock c USING (device, boot);
+-- Version 0.9.0 dated the records here.
+DROP VIEW IF EXISTS dated_record;
+DROP VIEW IF EXISTS boot_clock;
 """
 
 
@@ -103,6 +97,51 @@ class LogReport:
     simulated: bool
     last_received: float | None  # clock of this host
     gaps: tuple[Gap, ...]
+
+
+@dataclass(frozen=True)
+class _ClockSet:
+    before: int  # records with a lower number were taken before the clock was set
+    offset_ms: int
+    step_s: int
+
+
+class _Clock:
+    """Finds the time of a record.
+
+    The time in the record itself is the best one, because the device corrects the
+    drift of its crystal all the time. It needs a correction only if the clock was
+    stepped later in the same boot. A record without a time was taken before the
+    first synchronisation and gets its time from there.
+
+    Boot numbers start again when the flash is erased. So a time event applies only
+    to the event log it is in, and to the readings log that it names.
+    """
+
+    def __init__(self, db: sqlite3.Connection) -> None:
+        self._sets: dict[tuple, list[_ClockSet]] = defaultdict(list)
+        for device, log, boot, seq, up_ms, ts, text in db.execute(
+            "SELECT device, log, boot, seq, up_ms, ts, body FROM record"
+            " WHERE stream = 'event' AND ts IS NOT NULL AND json_extract(body, '$.type') = 'time'"
+            " ORDER BY device, log, seq"
+        ):
+            body = json.loads(text)
+            offset_ms, step_s = ts * 1000 - up_ms, body.get("step_s", 0)
+            self._sets[device, "event", log, boot].append(_ClockSet(seq, offset_ms, step_s))
+            if "readings_log" in body:
+                self._sets[device, "reading", body["readings_log"], boot].append(
+                    _ClockSet(body["reading"] + 1, offset_ms, step_s)
+                )
+
+    def time(
+        self, device: str, stream: str, log: str, seq: int, boot: int, up_ms: int, ts: int | None
+    ) -> int | None:
+        later = [s for s in self._sets.get((device, stream, log, boot), ()) if seq < s.before]
+        if ts is None:
+            if not later:
+                return None
+            ts = (up_ms + later.pop(0).offset_ms) // 1000
+        return ts + sum(s.step_s for s in later)
 
 
 class Store:
@@ -230,14 +269,16 @@ class Store:
         about the time in which the device took none.
         """
         pauses, unknown = [], 0
-        for boot, moment, previous_boot, previous in self._db.execute(
-            "SELECT boot, time, LAG(boot) OVER w, LAG(time) OVER w"
-            " FROM dated_record WHERE device = ? AND stream = 'reading' AND log = ?"
-            " WINDOW w AS (ORDER BY seq) ORDER BY seq",
-            (device, log),
-        ):
-            if previous_boot is None:
-                continue
+        clock = _Clock(self._db)
+        dated = (
+            (boot, clock.time(device, "reading", log, seq, boot, up_ms, ts))
+            for seq, boot, up_ms, ts in self._db.execute(
+                "SELECT seq, boot, up_ms, ts FROM record"
+                " WHERE device = ? AND stream = 'reading' AND log = ? ORDER BY seq",
+                (device, log),
+            )
+        )
+        for (previous_boot, previous), (boot, moment) in pairwise(dated):
             if moment is None or previous is None:
                 unknown += boot != previous_boot
             elif moment - previous > longer_than:
@@ -271,18 +312,27 @@ class Store:
 
     def alerts(self) -> Iterator[tuple[str, int | None, dict]]:
         """All alert events, each with its corrected time if that is known."""
-        for device, moment, body in self._db.execute(
-            "SELECT device, time, body FROM dated_record"
-            " WHERE stream = 'event' AND json_extract(body, '$.type') = 'alert'"
-            " ORDER BY device, received_at, seq"
-        ):
-            yield device, moment, json.loads(body)
+        for device, *_, moment, text in self._dated("event", "body"):
+            body = json.loads(text)
+            if body.get("type") == "alert":
+                yield device, moment, body
 
     def readings(self) -> Iterator[tuple]:
-        yield from self._db.execute(
-            "SELECT device, log, seq, boot, up_ms, time, temp_c, fault, simulated"
-            " FROM dated_record WHERE stream = 'reading' ORDER BY device, boot, up_ms"
-        )
+        """Device, log, number, boot, time since boot, time, temperature, fault, simulated."""
+        yield from self._dated("reading", "temp_c, fault, simulated")
+
+    def _dated(self, stream: str, columns: str) -> Iterator[tuple]:
+        """Device, log, number, boot, time since boot, time, `columns`; log after log."""
+        clock = _Clock(self._db)
+        for device, log, seq, boot, up_ms, ts, *rest in self._db.execute(
+            f"SELECT device, log, seq, boot, up_ms, ts, {columns} FROM record JOIN ("
+            " SELECT device, log, MIN(received_at) AS began FROM record WHERE stream = ?1"
+            " GROUP BY device, log) USING (device, log)"
+            " WHERE stream = ?1 ORDER BY device, began, log, seq",
+            (stream,),
+        ):
+            moment = clock.time(device, stream, log, seq, boot, up_ms, ts)
+            yield device, log, seq, boot, up_ms, moment, *rest
 
 
 def _parse(payload: bytes) -> dict:
@@ -307,10 +357,10 @@ def _integer(body: dict, name: str, limit: int = 2**32) -> int:
     return value
 
 
-def _log_id(body: dict) -> str:
-    value = body.get("log")
+def _log_id(body: dict, name: str = "log") -> str:
+    value = body.get(name)
     if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{1,8}", value):
-        raise InvalidRecord("log is not a valid log id")
+        raise InvalidRecord(f"{name} is not a valid log id")
     return value
 
 
@@ -328,6 +378,11 @@ def _check_content(stream: str, body: dict) -> None:
     is_alert = stream == "event" and body.get("type") == "alert"
     if (stream == "reading" or is_alert) and ("temp_c" in body) == ("fault" in body):
         raise InvalidRecord("neither a temperature nor a fault, or both")
+    if "readings_log" in body:
+        _log_id(body, "readings_log")
+        _integer(body, "reading")
+    if "step_s" in body and (type(body["step_s"]) is not int or not abs(body["step_s"]) < 2**32):
+        raise InvalidRecord("step_s is not a valid number")
     if is_alert:
         _integer(body, "reading")
         for name in ("raised", "cleared"):

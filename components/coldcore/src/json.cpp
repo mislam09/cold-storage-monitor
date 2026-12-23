@@ -137,13 +137,13 @@ size_t encode_event(uint32_t log_id, uint32_t seq, const Event& e, char* out, si
     JsonWriter json(out, size);
     json.begin();
     write_identity(json, log_id, seq, e.at, e.simulated);
+    json.hex("readings_log", e.readings_log).number("reading", e.reading_seq);
     if (e.kind == EventKind::kTimeSync) {
         json.text("type", "time").number("step_s", e.clock_step_s).end();
         return json.length();
     }
     if (e.kind == EventKind::kConfig) {
         json.text("type", "config")
-            .number("reading", e.reading_seq)
             .temperature("high_c", e.rules.high)
             .temperature("low_c", e.rules.low)
             .temperature("hysteresis_c", e.rules.hysteresis)
@@ -161,7 +161,6 @@ size_t encode_event(uint32_t log_id, uint32_t seq, const Event& e, char* out, si
         if (e.state.raise_id[i] != 0) active |= static_cast<uint8_t>(1u << i);
     }
     write_conditions(json, "active", active);
-    json.number("reading", e.reading_seq);
     if (e.status == SensorStatus::kOk) {
         json.temperature("temp_c", e.temp);
     } else {

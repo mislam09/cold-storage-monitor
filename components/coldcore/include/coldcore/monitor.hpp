@@ -15,8 +15,11 @@ class WallClock {
 public:
     enum class Sync { kRejected, kFirst, kDrift, kStep };
 
-    // Differences below this are drift and are corrected silently.
+    // A difference is drift, and corrected without an event, if it is below
+    // kStepMs or if a crystal that is off by kDriftPpm explains it. Readings taken
+    // before a step are dated anew by the receiver, those before drift are not.
     static constexpr int64_t kStepMs = 2000;
+    static constexpr int64_t kDriftPpm = 100;
     // 2026-01-01. A server that reports less has no valid time either.
     static constexpr int64_t kMinEpochMs = 1767225600000;
 
@@ -25,6 +28,7 @@ public:
 
 private:
     int64_t offset_ms_ = 0;
+    uint64_t set_at_ms_ = 0;
     bool synced_ = false;
 };
 

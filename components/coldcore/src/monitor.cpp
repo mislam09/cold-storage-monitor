@@ -24,11 +24,14 @@ WallClock::Sync WallClock::set(uint64_t up_ms, int64_t epoch_ms, int32_t& step_s
     if (epoch_ms < kMinEpochMs) return Sync::kRejected;
     const int64_t offset = epoch_ms - static_cast<int64_t>(up_ms);
     const int64_t change = offset - offset_ms_;
+    const int64_t drift = static_cast<int64_t>(up_ms - set_at_ms_) * kDriftPpm / 1000000;
+    const int64_t explained = std::max(kStepMs, drift);
     const bool first = !synced_;
     offset_ms_ = offset;
+    set_at_ms_ = up_ms;
     synced_ = true;
     if (first) return Sync::kFirst;
-    if (change > -kStepMs && change < kStepMs) return Sync::kDrift;
+    if (change > -explained && change < explained) return Sync::kDrift;
     step_s = static_cast<int32_t>(std::clamp<int64_t>(change / 1000, INT32_MIN, INT32_MAX));
     return Sync::kStep;
 }
