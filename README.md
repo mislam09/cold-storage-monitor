@@ -1,7 +1,228 @@
 # Cold Storage Monitor
 
 ESP32 firmware that measures the temperature in a refrigerator, freezer or cold
-room, raises alerts, and keeps every reading in flash until an MQTT broker has
-confirmed it.
+room and raises an alert when it stays outside the limits. Every reading is kept
+in flash until an MQTT broker has confirmed it. A network outage or a power cut
+does not lose stored readings, and the receiver can prove it.
 
-Status: runs in Espressif's QEMU. It has not been run on a physical ESP32 yet.
+It is meant for people who run their own MQTT broker and want readings they can
+check for gaps. It comes with a command-line receiver that stores readings in
+SQLite. There is no dashboard.
+
+**No physical ESP32 has run this firmware yet.** All results below come from native
+tests and from Espressif's QEMU. See [what was tested where](#what-was-tested-where).
+
+## What it does
+
+- Samples a DS18B20 sensor at a fixed interval, independent of the network.
+- Stores each reading in a flash log with a sequence number and a CRC. The buffer
+  holds 32,385 readings, which is 22 days at one per minute.
+- Raises high and low temperature alerts after a configurable delay, so that an
+  opened door does not cause one. An alert that is open during a restart stays
+  open and is not raised twice.
+- Recognises a missing, shorted, stuck or implausible sensor. A sensor fault is
+  its own alert and is never reported as a temperature.
+- Sends stored readings after a reconnect, without holding up new readings and
+  alerts.
+- Is configured over MQTT or the serial console, without reflashing.
+
+This is what the receiver shows after a run in QEMU in which the broker was away
+for 90 seconds, the temperature rose, the power was cut, and the sensor was
+unplugged for a while. Sampling interval and alert delay were set to 2 s and 10 s.
+
+```
+$ csm-receiver report --pause 10
+csm-000000  readings, log 098932b7, simulated
+  numbers 1..56, received 56, duplicates 0
+  last received 2026-12-23T19:08:43Z
+  complete
+  no reading from 2026-12-23T19:07:16Z to 2026-12-23T19:07:35Z (0:00:19), device restarted
+
+$ csm-receiver alerts
+2026-12-23T19:07:10Z  csm-000000  high raised (reading 19; 9.562 C; limit 8.0 C, worst 9.56 C) [simulated]
+2026-12-23T19:07:51Z  csm-000000  high cleared (reading 31; 4.312 C; limit 8.0 C, worst 9.56 C) [simulated]
+2026-12-23T19:08:03Z  csm-000000  sensor_fault raised (reading 37; fault: no_device) [simulated]
+2026-12-23T19:08:13Z  csm-000000  sensor_fault cleared (reading 42; 4.250 C) [simulated]
+```
+
+## Try it without hardware
+
+You need [PlatformIO Core](https://docs.platformio.org/en/latest/core/installation/index.html),
+[uv](https://docs.astral.sh/uv/), mosquitto, and the `qemu-xtensa` build from
+[Espressif's QEMU releases](https://github.com/espressif/qemu/releases). The first
+firmware build downloads ESP-IDF and takes several minutes. The path of the
+checkout must not contain spaces; ESP-IDF does not support them.
+
+```sh
+git clone https://github.com/mislam09/cold-storage-monitor
+cd cold-storage-monitor
+pio run -e qemu
+export CSM_QEMU=/path/to/qemu/bin/qemu-system-xtensa
+
+mosquitto -p 1883                                             # terminal 1
+uv run --project receiver csm-receiver collect                # terminal 2
+uv run --project receiver test/qemu/run.py                    # terminal 3
+```
+
+In terminal 3, type into the firmware's console:
+
+```
+broker mqtt://10.0.2.2
+set interval_s=2 delay_s=10
+restart
+sim temp 9
+sim fault open
+sim fault none
+status
+```
+
+Stop mosquitto or press Ctrl-C in terminal 3 at any moment, start it again, and
+look at `uv run --project receiver csm-receiver report`.
+
+## Run it on an ESP32
+
+[docs/hardware.md](docs/hardware.md) has the parts, the wiring and a bring-up
+checklist. In short: DS18B20 on GPIO 4 with a 4.7 kOhm pull-up, then
+
+```sh
+pio run -e esp32 -t upload
+pio device monitor
+```
+
+and `wifi <ssid> <password>`, `broker mqtt://<host>`, `restart` on the console.
+
+## Configuration
+
+Use `set` on the console, or publish the same text to `csm/<device>/config/set`.
+Several values can be changed at once. They are checked together and applied
+together or not at all. The result appears on `csm/<device>/config/state`.
+
+```sh
+mosquitto_pub -t csm/csm-a1b2c3/config/set -m 'high_c=-15 low_c=-25 delay_s=1800'
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `interval_s` | 60 | time between readings, 1 to 3600 |
+| `high_c`, `low_c` | 8, 2 | limits |
+| `hysteresis_c` | 0.5 | how far back inside the limit clears an alert |
+| `delay_s` | 900 | how long an excursion lasts before the alert |
+| `fault_samples` | 3 | faulty readings in a row before the sensor alert |
+| `range_min_c`, `range_max_c` | -40, 60 | values outside are a sensor fault |
+| `max_rate_c_per_min` | 10 | faster changes are a sensor fault |
+| `stuck_after_s` | 21600 | an unchanged value for this long is a sensor fault, 0 disables |
+
+## Messages
+
+| Topic | Content |
+| --- | --- |
+| `csm/<device>/reading` | one reading, QoS 1 |
+| `csm/<device>/event` | alert raised or cleared, or clock set, QoS 1 |
+| `csm/<device>/status` | device state once a minute, retained |
+| `csm/<device>/online` | `1`, or `0` as last will, retained |
+
+```json
+{"log":"098932b7","seq":31,"boot":3,"up_ms":19071,"ts":1798052872,"sim":true,"temp_c":4.312}
+```
+
+Delivery is **at least once**: after a lost acknowledgement the same reading
+arrives twice. A receiver must drop duplicates by device, `log` and `seq`, as
+`csm-receiver` does.
+
+## How it works
+
+One task samples and writes to flash; another one reads from flash and talks to
+the broker. A reading is released only after the broker's PUBACK. The alert state
+is stored in the same flash write as the alert message, so a power cut cannot
+separate them. Readings taken before the clock is set are dated afterwards from
+the time since boot. [docs/design.md](docs/design.md) explains the flash format,
+the order of delivery, the tasks, and what happens when each queue is full.
+
+## Limits
+
+- It is not a certified monitoring device, and nothing here claims compliance with
+  a food, pharmaceutical or medical rule. Do not use it as the only protection for
+  goods that matter.
+- MQTT runs without TLS. Keep the broker on a trusted network. Wi-Fi and broker
+  passwords are stored unencrypted in flash.
+- One DS18B20 per device, with its own supply wire.
+- After the PUBACK the broker is responsible for the reading. If the broker loses
+  its data, the readings are gone, and the receiver reports the missing numbers.
+- If the buffer is full, the oldest readings are overwritten. The receiver reports
+  which ones.
+- There is no battery. While the power is off nothing is measured. `report` lists
+  such pauses.
+- If the settings partition is damaged, the device keeps measuring with default
+  limits, but Wi-Fi and broker must be entered again.
+- No update over the air. The log partitions do not work with ESP32 flash
+  encryption, because acknowledgements are written into existing records.
+
+## What was tested where
+
+| | Native tests | QEMU | Physical ESP32 |
+| --- | --- | --- | --- |
+| Alert rules, validation, configuration | yes | yes | no |
+| Flash log | yes, power cut at every write and erase | yes, emulator killed and restarted | no |
+| Delivery, reconnects, broker that stops answering | yes, simulated broker | yes, mosquitto | no |
+| FreeRTOS tasks, watchdog, NVS, MQTT client | no | yes | no |
+| 1-Wire driver | no | yes, against a simulated sensor on the emulated UART | no |
+| 1-Wire signal timing on a real cable | no | no | no |
+| Wi-Fi | no | no, QEMU has emulated Ethernet instead | no |
+| Real flash chip, brownout, long runs | no | no | no |
+
+QEMU runs the complete firmware image. The `qemu` build differs from the
+production build in two drivers: a simulated DS18B20 and Ethernet instead of
+Wi-Fi. Its readings are marked `"sim":true` in flash and on MQTT. The production
+image is also started in QEMU, without a network.
+
+## Tests
+
+```sh
+pio test -e native            # logic, flash log, power cuts, with ASan and UBSan
+pio test -e native_tsan       # sampler and uplink in parallel, with TSan
+(cd receiver && uv run pytest)
+
+pio run -e qemu -e esp32      # images for the next step
+uv run --project receiver pytest test/qemu -n 4
+```
+
+The QEMU tests start mosquitto on ports 18510 and up (`CSM_TEST_PORT`). One of
+them runs a time server on UDP port 123. Linux allows that after
+`sudo sysctl -w net.ipv4.ip_unprivileged_port_start=123`. CI runs all of the
+above on every push.
+
+## Measurements
+
+Taken on 2026-12-23 on an Apple M6 Mac (12 cores, 32 GB, other work running).
+
+Production image, `pio run -e esp32 -t size`:
+
+| | |
+| --- | --- |
+| Flash | 885,991 bytes, 56 % of the 1.5 MB application partition |
+| RAM, static | 63,616 bytes, including task stacks and log tables |
+
+`qemu` image, `uv run --project receiver test/qemu/measure.py`:
+
+| | |
+| --- | --- |
+| Reading buffer | 32,385 readings: 540 hours at one per minute, 9 hours at one per second |
+| Smallest free stack | sampler 2552 of 4096 bytes, comms 3368 of 5120, console 2564 of 6144, mqtt 4884 of 6144 |
+| Heap | 236,304 bytes free, 229,724 at the lowest |
+| Backlog | 33 readings delivered in 1.9 s |
+
+The stack and heap figures are from a build without Wi-Fi, and the delivery time
+is that of an emulator and a broker on the same machine. They have to be measured
+again on hardware.
+
+The power-cut test covers 622 flash operations, each interrupted in 6 ways (3732
+runs), and about 126,000 further restarts at random moments. No stored reading was
+lost and none arrived altered. Every alert was raised and cleared once, except that
+this is not checked in the third of the random runs where the cuts come so fast
+that a whole excursion can go unmeasured.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). The firmware links ESP-IDF, `espressif/mqtt` and
+`espressif/onewire_bus` (Apache-2.0). The receiver uses paho-mqtt (EPL-2.0 or
+EDL-1.0). The native tests use Unity (MIT).
