@@ -97,12 +97,19 @@ void ConsoleTask::execute(char* line) {
         } else if (settings_.set("wifi_pass", password)) {
             store("wifi_ssid", ssid);
         }
-    } else if (is("broker") || is("ntp")) {
-        const char* value = next_word(rest);
-        if (*value == '\0' || std::strlen(value) >= Settings::kTextMax) {
-            std::printf("usage: %s <address>\n", command);
+    } else if (is("broker")) {
+        const char* uri = next_word(rest);
+        if (std::strncmp(uri, "mqtt://", 7) != 0 || uri[7] == '\0' || std::strlen(uri) >= Settings::kTextMax) {
+            std::puts("usage: broker mqtt://[user:password@]host[:port]");
         } else {
-            store(command, value);
+            store("broker", uri);
+        }
+    } else if (is("ntp")) {
+        const char* host = next_word(rest);
+        if (*host == '\0' || std::strlen(host) >= Settings::kTextMax) {
+            std::puts("usage: ntp <host>");
+        } else {
+            store("ntp", host);
         }
     } else if (is("restart")) {
         std::puts("restarting");

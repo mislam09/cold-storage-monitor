@@ -56,7 +56,7 @@ void CommsTask::run() {
 }
 
 size_t CommsTask::status(char* out, size_t size) {
-    return encode_status(sources_, {task_, console_, transport_.client_task()}, transport_.lost_events(),
+    return encode_status(sources_, {task_, console_, transport_.client_stack_free()}, transport_.lost_events(),
                          out, size);
 }
 

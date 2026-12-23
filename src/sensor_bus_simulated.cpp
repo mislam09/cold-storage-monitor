@@ -1,4 +1,7 @@
+#include <atomic>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 
 #include "coldsim/ds18b20_model.hpp"
@@ -14,10 +17,16 @@ using Fault = csm::sim::Ds18b20Model::Fault;
 // reads.
 class SimulatedBus final : public csm::OneWireBus {
 public:
+    SimulatedBus() {
+        nvs_handle_t nvs;
+        if (nvs_open("sim", NVS_READONLY, &nvs) != ESP_OK) return;
+        nvs_get_i32(nvs, "temp", &target_);
+        nvs_close(nvs);
+    }
+
     bool reset() override {
         while (hang_) vTaskDelay(portMAX_DELAY);
         std::lock_guard guard(lock_);
-        if (!loaded_) load();
         // One LSB of ripple, as a real sensor shows. A constant value would
         // trip the stuck-sensor check.
         ripple_ = !ripple_;
@@ -37,7 +46,6 @@ public:
     void set_temperature(csm::MilliC temp) {
         std::lock_guard guard(lock_);
         target_ = temp;
-        loaded_ = true;
         nvs_handle_t nvs;
         if (nvs_open("sim", NVS_READWRITE, &nvs) != ESP_OK) return;
         nvs_set_i32(nvs, "temp", temp);
@@ -55,16 +63,7 @@ public:
     void hang() { hang_ = true; }
 
 private:
-    void load() {
-        loaded_ = true;
-        nvs_handle_t nvs;
-        if (nvs_open("sim", NVS_READONLY, &nvs) != ESP_OK) return;
-        nvs_get_i32(nvs, "temp", &target_);
-        nvs_close(nvs);
-    }
-
     RtosLock lock_;
-    bool loaded_ = false;
     csm::sim::Ds18b20Model model_;
     csm::MilliC target_ = 4000;
     bool ripple_ = false;
@@ -76,7 +75,26 @@ SimulatedBus& simulated_bus() {
     return bus;
 }
 
+// Heap blocks that the sampler task holds. ESP-IDF's flash driver allocates a
+// partition iterator for every write and frees it again; anything beyond that
+// would show up here.
+std::atomic<int32_t> s_sampler_blocks{0};
+
+bool in_sampler_task() {
+    return xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED && !xPortInIsrContext() &&
+           std::strcmp(pcTaskGetName(nullptr), "sampler") == 0;
+}
+
 }  // namespace
+
+// Called by the heap for every allocation and release, whoever makes it.
+extern "C" void esp_heap_trace_alloc_hook(void*, size_t, uint32_t) {
+    if (in_sampler_task()) ++s_sampler_blocks;
+}
+
+extern "C" void esp_heap_trace_free_hook(void*) {
+    if (in_sampler_task()) --s_sampler_blocks;
+}
 
 csm::OneWireBus& sensor_bus() { return simulated_bus(); }
 
@@ -107,9 +125,14 @@ const char* handle_simulation_command(std::string_view arguments) {
         bus.power_on();
         return "ok";
     }
+    if (arguments == "heap") {
+        static char text[24];
+        std::snprintf(text, sizeof text, "ok %d", static_cast<int>(s_sampler_blocks));
+        return text;
+    }
     if (arguments == "hang") {
         bus.hang();
         return "ok";
     }
-    return "usage: sim temp <c> | sim fault none|open|short|noise|frozen | sim brownout | sim hang";
+    return "usage: sim temp <c> | sim fault none|open|short|noise|frozen | sim brownout | sim heap | sim hang";
 }

@@ -90,6 +90,8 @@ def test_receiver_restart_loses_nothing(bench):
     bench.receiver.start()
     status = bench.drained()
     assert_complete(bench, status)
+    # The sampler keeps its watchdog registration on the heap and nothing else.
+    assert bench.device.command("sim heap") == "ok 1"
 
 
 def test_hanging_sensor_driver_is_recovered_by_the_watchdog(bench):

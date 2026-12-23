@@ -21,7 +21,7 @@ struct StatusSources {
 struct TaskStacks {
     TaskHandle_t comms;
     TaskHandle_t console;
-    TaskHandle_t mqtt;  // null while there is no session
+    uint32_t mqtt_free;
 };
 
 constexpr size_t kStatusMax = 1536;

@@ -50,7 +50,10 @@ public:
     // the waiter is busy already.
     void wake();
 
-    TaskHandle_t client_task() const { return client_task_; }
+    // Smallest free stack of the client task so far, in bytes; 0 before the first
+    // session. Measured by the task itself, because its handle dies with every
+    // session.
+    uint32_t client_stack_free() const { return client_stack_free_; }
     uint32_t lost_events() const { return lost_events_; }
 
 private:
@@ -63,7 +66,7 @@ private:
     bool started_ = false;
     std::atomic<uint32_t> session_{0};
     std::atomic<uint32_t> lost_events_{0};
-    TaskHandle_t client_task_ = nullptr;
+    std::atomic<uint32_t> client_stack_free_{0};
 
     StaticQueue_t events_control_;
     uint8_t events_storage_[kEventQueueLength * sizeof(TransportEvent)];

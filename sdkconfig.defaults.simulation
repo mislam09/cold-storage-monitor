@@ -2,6 +2,9 @@
 CONFIG_CSM_SIMULATION=y
 CONFIG_ETH_USE_OPENETH=y
 
+# Lets the tests count the heap blocks held by the sampler task.
+CONFIG_HEAP_USE_HOOKS=y
+
 # The host may suspend an emulated core for longer than the 300 ms that the
 # interrupt watchdog allows on real hardware.
 CONFIG_ESP_INT_WDT_TIMEOUT_MS=2000

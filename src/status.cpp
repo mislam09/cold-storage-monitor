@@ -37,7 +37,7 @@ void write_log(csm::JsonWriter& json, const char* key, csm::FlashLog& log) {
 }
 
 void write_stack(csm::JsonWriter& json, const char* key, TaskHandle_t task) {
-    if (task != nullptr) json.number(key, uxTaskGetStackHighWaterMark(task));
+    json.number(key, uxTaskGetStackHighWaterMark(task));
 }
 
 }  // namespace
@@ -87,7 +87,7 @@ size_t encode_status(const StatusSources& src, const TaskStacks& stacks, uint32_
     write_stack(json, "sampler", src.sampler.task());
     write_stack(json, "comms", stacks.comms);
     write_stack(json, "console", stacks.console);
-    write_stack(json, "mqtt", stacks.mqtt);
+    json.number("mqtt", stacks.mqtt_free);
     json.end();
     json.number("heap_free", static_cast<int64_t>(esp_get_free_heap_size()));
     json.number("heap_min_free", static_cast<int64_t>(esp_get_minimum_free_heap_size()));

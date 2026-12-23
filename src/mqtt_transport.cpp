@@ -66,7 +66,6 @@ void MqttTransport::close() {
     // Returns after the client task has ended, so no event of this session can
     // be posted afterwards.
     esp_mqtt_client_stop(client_);
-    client_task_ = nullptr;
     started_ = false;
 }
 
@@ -99,10 +98,8 @@ void MqttTransport::post(TransportEvent::Kind kind, int token) {
 void MqttTransport::on_event(void* self, esp_event_base_t, int32_t id, void* data) {
     auto& transport = *static_cast<MqttTransport*>(self);
     const auto& event = *static_cast<esp_mqtt_event_t*>(data);
+    transport.client_stack_free_ = uxTaskGetStackHighWaterMark(nullptr);
     switch (static_cast<esp_mqtt_event_id_t>(id)) {
-        case MQTT_EVENT_BEFORE_CONNECT:
-            transport.client_task_ = xTaskGetCurrentTaskHandle();
-            break;
         case MQTT_EVENT_CONNECTED:
             transport.post(TransportEvent::Kind::kConnected);
             break;
