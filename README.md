@@ -243,7 +243,7 @@ Production image, `pio run -e esp32`:
 
 | | |
 | --- | --- |
-| Flash | 889,267 bytes, 57 % of the 1.5 MB application partition |
+| Flash | 889,431 bytes, 57 % of the 1.5 MB application partition |
 | RAM, static | 64,184 bytes, including task stacks and log tables |
 
 `qemu` image, `uv run --project receiver test/qemu/measure.py`:
@@ -251,11 +251,12 @@ Production image, `pio run -e esp32`:
 | | |
 | --- | --- |
 | Reading buffer | 32,385 readings: 540 hours at one per minute, 9 hours at one per second |
-| Smallest free stack | sampler 2600 of 4096 bytes, comms 3272 of 5120, console 2388 of 6144, mqtt 4836 of 6144 |
-| Heap | 235,752 bytes free, 229,092 at the lowest |
-| Backlog | 32 readings delivered in 0.7 s |
+| Smallest free stack | sampler 2408 of 4096 bytes, comms 3272 of 5120, console 2436 of 6144, mqtt 4836 of 6144 |
+| Heap | 235,748 bytes free, 225,772 at the lowest |
+| Backlog | 32 readings delivered in 0.8 s |
 
-The stack and heap figures are from a build without Wi-Fi, and the delivery time
+The stack and heap figures are the lowest of two runs. They are from a build without
+Wi-Fi, and the delivery time
 is that of an emulator and a broker on the same machine. They have to be measured
 again on hardware.
 
@@ -267,7 +268,7 @@ that a whole excursion can go unmeasured.
 
 Three soak runs in QEMU (`test/qemu/soak.py --minutes 6`, seeds 1 to 3) had 88 power
 cuts and 38 broker crashes. In about half of the crashes the broker also lost its data.
-At the end the receiver had all 1147 readings and 48 events, none altered, and every
+At the end the receiver had all 1071 readings and 49 events, none altered, and every
 alert was raised and cleared in turn.
 
 ## Licence
