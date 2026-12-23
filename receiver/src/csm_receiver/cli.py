@@ -39,6 +39,7 @@ def _report(args: argparse.Namespace) -> int:
         note = ", simulated" if r.simulated else ""
         print(f"{r.device}  {kind}, log {r.log}{note}")
         print(f"  numbers {r.first}..{r.last}, received {r.received}, duplicates {r.duplicates}")
+        print(f"  last received {_time(r.last_received)}")
         for gap in r.gaps:
             complete = complete and gap.reason == "waiting"
             print(f"  missing {gap.first}..{gap.last} ({gap.count}): {EXPLANATION[gap.reason]}")

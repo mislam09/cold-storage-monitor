@@ -100,6 +100,7 @@ class LogReport:
     duplicates: int
     conflicts: int
     simulated: bool
+    last_received: int  # clock of this host
     gaps: tuple[Gap, ...]
 
 
@@ -190,8 +191,9 @@ class Store:
 
     def report(self) -> list[LogReport]:
         out = []
-        for device, stream, log, first, last, received, simulated in self._db.execute(
-            "SELECT device, stream, log, MIN(seq), MAX(seq), COUNT(*), MAX(simulated)"
+        for device, stream, log, first, last, received, simulated, newest in self._db.execute(
+            "SELECT device, stream, log, MIN(seq), MAX(seq), COUNT(*), MAX(simulated),"
+            " MAX(received_at)"
             " FROM record GROUP BY device, stream, log"
             " ORDER BY device, stream DESC, MIN(received_at)"
         ).fetchall():
@@ -219,6 +221,7 @@ class Store:
                     duplicates,
                     conflicts,
                     bool(simulated),
+                    int(newest),
                     gaps,
                 )
             )
@@ -232,9 +235,9 @@ class Store:
         """
         pauses, unknown = [], 0
         for boot, moment, previous_boot, previous in self._db.execute(
-            "SELECT * FROM (SELECT boot, time, LAG(boot) OVER w, LAG(time) OVER w"
+            "SELECT boot, time, LAG(boot) OVER w, LAG(time) OVER w"
             " FROM dated_record WHERE device = ? AND stream = 'reading' AND log = ?"
-            " WINDOW w AS (ORDER BY seq)) WHERE boot IS NOT NULL",
+            " WINDOW w AS (ORDER BY seq) ORDER BY seq",
             (device, log),
         ):
             if previous_boot is None:
