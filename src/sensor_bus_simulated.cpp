@@ -2,6 +2,7 @@
 #include <mutex>
 
 #include "coldsim/ds18b20_model.hpp"
+#include "nvs.h"
 #include "rtos.hpp"
 #include "sensor_bus.hpp"
 
@@ -16,6 +17,7 @@ public:
     bool reset() override {
         while (hang_) vTaskDelay(portMAX_DELAY);
         std::lock_guard guard(lock_);
+        if (!loaded_) load();
         // One LSB of ripple, as a real sensor shows. A constant value would
         // trip the stuck-sensor check.
         ripple_ = !ripple_;
@@ -31,9 +33,16 @@ public:
         return model_.read(data, len);
     }
 
+    // Saved, because a compartment does not cool down when the device restarts.
     void set_temperature(csm::MilliC temp) {
         std::lock_guard guard(lock_);
         target_ = temp;
+        loaded_ = true;
+        nvs_handle_t nvs;
+        if (nvs_open("sim", NVS_READWRITE, &nvs) != ESP_OK) return;
+        nvs_set_i32(nvs, "temp", temp);
+        nvs_commit(nvs);
+        nvs_close(nvs);
     }
     void set_fault(Fault fault) {
         std::lock_guard guard(lock_);
@@ -46,7 +55,16 @@ public:
     void hang() { hang_ = true; }
 
 private:
+    void load() {
+        loaded_ = true;
+        nvs_handle_t nvs;
+        if (nvs_open("sim", NVS_READONLY, &nvs) != ESP_OK) return;
+        nvs_get_i32(nvs, "temp", &target_);
+        nvs_close(nvs);
+    }
+
     RtosLock lock_;
+    bool loaded_ = false;
     csm::sim::Ds18b20Model model_;
     csm::MilliC target_ = 4000;
     bool ripple_ = false;

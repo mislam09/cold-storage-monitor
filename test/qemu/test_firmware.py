@@ -1,0 +1,202 @@
+"""Fault scenarios with the emulated device. One sample per second."""
+
+import json
+import subprocess
+import time
+
+import pytest
+
+from harness import TimeServer, wait_until
+
+CONFIG = "interval_s=1 delay_s=5 fault_samples=2 max_rate_c_per_min=600"
+
+
+def assert_complete(bench, status):
+    """Every number the device had assigned by `status` arrives, without a hole."""
+    bench.received(status["readings"]["next_seq"] - 1)
+    for stream, key in (("reading", "readings"), ("event", "events")):
+        report = bench.report(stream)
+        if report is None:
+            assert status[key]["next_seq"] == 1
+            continue
+        assert report.first == 1
+        assert report.gaps == ()
+        assert report.conflicts == 0
+        assert report.last >= status[key]["next_seq"] - 1
+        assert report.received == report.last
+
+
+def test_broker_outage_with_power_cuts(bench):
+    bench.device.commission(bench.broker.port, CONFIG)
+    bench.broker.start()
+    bench.receiver.start()
+    bench.received(5)
+
+    bench.broker.stop()
+    bench.device.command("sim temp 12")
+    time.sleep(10)
+    before = bench.report("reading").received
+    held = bench.device.status()
+    assert held["readings"]["pending"] >= 8
+    assert held["active"] == ["high"]
+
+    # Power cuts at arbitrary moments. The excursion goes on all the time.
+    for seconds in (3.0, 1.3, 6.7):
+        bench.device.kill()
+        bench.device.power_on()
+        bench.device.wait_line("Returned from app_main")
+        time.sleep(seconds)
+    held = bench.device.status()
+    assert held["active"] == ["high"]
+    assert held["readings"]["pending"] > 15
+    assert bench.report("reading").received == before
+
+    bench.broker.start()
+    bench.device.command("sim temp 4")
+    status = bench.drained()
+    assert_complete(bench, status)
+    changes = [(e["raised"], e["cleared"]) for e in bench.alerts()]
+    assert changes.count((["high"], [])) == 1
+    wait_until(
+        lambda: [e["cleared"] for e in bench.alerts()].count(["high"]) == 1, "the clear event", 20
+    )
+    code, text = bench.receiver.run("report")
+    print(text)
+    assert code == 0
+    assert text.count("complete") == 2
+
+
+def test_broker_that_stops_answering(bench):
+    bench.device.commission(bench.broker.port, CONFIG)
+    bench.broker.start()
+    bench.receiver.start()
+    bench.received(3)
+    bench.broker.freeze()
+    # TCP stays connected. Only the missing acknowledgement shows the fault.
+    wait_until(lambda: bench.device.status()["uplink"]["ack_timeouts"] >= 1, "an ack timeout", 45)
+    bench.broker.thaw()
+    status = bench.drained()
+    assert status["uplink"]["sessions"] >= 2
+    assert_complete(bench, status)
+
+
+def test_receiver_restart_loses_nothing(bench):
+    bench.device.commission(bench.broker.port, CONFIG)
+    bench.broker.start()
+    bench.receiver.start()
+    bench.received(3)
+    bench.receiver.stop()
+    time.sleep(5)
+    bench.receiver.start()
+    status = bench.drained()
+    assert_complete(bench, status)
+
+
+def test_hanging_sensor_driver_is_recovered_by_the_watchdog(bench):
+    bench.device.commission(bench.broker.port, CONFIG)
+    bench.broker.start()
+    bench.receiver.start()
+    bench.received(3)
+    start = len(bench.device.lines)
+    bench.device.command("sim hang")
+    bench.device.wait_line("task_wdt.*sampler", 45, start)
+    bench.device.wait_line("Returned from app_main", 45, start)
+    status = bench.drained()
+    assert status["reset"] == "task_watchdog"
+    bench.received(status["readings"]["next_seq"] + 2)
+    assert_complete(bench, status)
+
+
+@pytest.mark.parametrize("damaged", [("readings", "events"), ("nvs",)], ids=["logs", "nvs"])
+def test_garbage_in_flash_does_not_stop_the_device(bench, damaged):
+    for seed, partition in enumerate(damaged):
+        bench.device.damage(partition, seed)
+    bench.device.commission(bench.broker.port, CONFIG)
+    bench.broker.start()
+    bench.receiver.start()
+    bench.received(5)
+    assert_complete(bench, bench.drained())
+
+
+def test_sensor_faults_are_reported_and_never_as_temperature(bench):
+    bench.device.commission(bench.broker.port, CONFIG)
+    bench.broker.start()
+    bench.receiver.start()
+    bench.received(3)
+    for command, fault in (
+        ("open", "no_device"), ("short", "bus_shorted"), ("noise", "crc_mismatch"),
+    ):  # fmt: skip
+        bench.device.command(f"sim fault {command}")
+        wait_until(lambda f=fault: any(r[7] == f for r in bench.readings()), fault, 15)
+    bench.device.command("sim fault none")
+    bench.device.command("sim brownout")
+    wait_until(lambda: any(r[7] == "power_on_value" for r in bench.readings()), "85 C", 15)
+    wait_until(lambda: bench.device.status()["active"] == [], "the fault to clear", 15)
+    assert_complete(bench, bench.drained())
+    for reading in bench.readings():
+        temp_c, fault = reading[6:8]
+        assert (temp_c is None) != (fault is None)
+        assert temp_c is None or 3.9 < temp_c < 4.2
+    wait_until(lambda: len(bench.alerts()) == 2, "two alert events", 10)
+    assert [e["raised"] for e in bench.alerts()] == [["sensor_fault"], []]
+
+
+def test_configuration_over_mqtt(bench):
+    bench.device.commission(bench.broker.port, CONFIG)
+    bench.broker.start()
+    bench.receiver.start()
+    bench.received(1)
+    device = bench.device.status()["device"]
+    address = ["-h", "127.0.0.1", "-p", str(bench.broker.port)]
+
+    def send(text):
+        subprocess.run(
+            ["mosquitto_pub", *address, "-q", "1", "-t", f"csm/{device}/config/set", "-m", text],
+            check=True,
+        )
+
+    def state():
+        done = subprocess.run(
+            ["mosquitto_sub", *address, "-C", "1", "-W", "5", "-t", f"csm/{device}/config/state"],
+            capture_output=True, text=True,
+        )  # fmt: skip
+        return json.loads(done.stdout)
+
+    send("high_c=3.5 low_c=1 delay_s=0")
+    wait_until(lambda: "high_c=3.500" in state()["active"], "the new limit", 10)
+    wait_until(lambda: bench.device.status()["active"] == ["high"], "the alert", 10)
+
+    send("high_c=0 low_c=5")
+    wait_until(lambda: "rejected" in state(), "the refusal", 10)
+    assert state()["rejected"] == "low_c must be below high_c"
+    assert "high_c=3.500 low_c=1.000" in state()["active"]
+
+    bench.device.kill()
+    bench.device.power_on()
+    bench.device.wait_line("Returned from app_main")
+    assert "high_c=3.500 low_c=1.000" in bench.device.command("config", "high_c=")
+
+
+def test_readings_before_time_sync_are_dated_later(bench):
+    bench.device.commission(bench.broker.port, CONFIG)
+    bench.broker.start()
+    bench.receiver.start()
+    bench.received(5)
+    before = bench.readings()
+    assert all(r[5] is None for r in before)
+    try:
+        server = TimeServer()
+    except OSError as error:
+        pytest.skip(f"UDP port 123 is not available: {error}")
+    try:
+        wait_until(lambda: "ts" in bench.device.status(), "time synchronisation", 90)
+        assert_complete(bench, bench.drained())
+    finally:
+        server.close()
+    boot = bench.device.status()["boot"]
+    now = time.time()
+    dated = {r[2]: r[5] for r in bench.readings() if r[3] == boot}
+    assert any(r[3] == boot for r in before)
+    assert all(now - 180 < moment <= now + 1 for moment in dated.values())
+    # The boot before never saw a clock, so its readings stay undated.
+    assert all(r[5] is None for r in bench.readings() if r[3] != boot)

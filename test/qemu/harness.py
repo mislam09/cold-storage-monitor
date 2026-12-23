@@ -1,0 +1,216 @@
+"""Runs the real firmware image in Espressif's QEMU against a real MQTT broker."""
+
+import json
+import os
+import random
+import re
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+BUILD = ROOT / ".pio" / "build" / "qemu"
+FLASH_SIZE = 4 * 1024 * 1024
+QEMU = os.environ.get("CSM_QEMU", "qemu-system-xtensa")
+MOSQUITTO = shutil.which("mosquitto") or "/usr/sbin/mosquitto"
+# Address of the host as seen from QEMU's user-mode network.
+HOST = "10.0.2.2"
+
+
+def partitions() -> dict[str, tuple[int, int]]:
+    """Name -> (offset, size) from the partition table that is built into the image."""
+    out = {}
+    for line in (ROOT / "partitions.csv").read_text().splitlines():
+        if line.strip() and not line.startswith("#"):
+            name, _, _, offset, size = [field.strip() for field in line.split(",")]
+            out[name] = (int(offset, 0), int(size, 0))
+    return out
+
+
+def wait_until(condition: Callable, what: str, timeout: float):
+    """Returns the first true value of `condition`, or fails after `timeout` seconds."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if value := condition():
+            return value
+        time.sleep(0.1)
+    raise AssertionError(f"timed out after {timeout:.0f} s waiting for {what}")
+
+
+class Device:
+    """One ESP32. The flash file is what survives kill()."""
+
+    def __init__(self, directory: Path) -> None:
+        self.flash = directory / "flash.bin"
+        self.log = (directory / "serial.log").open("ab")
+        self.lines: list[str] = []
+        self._process: subprocess.Popen | None = None
+        image = bytearray(b"\xff" * FLASH_SIZE)
+        for offset, name in (
+            (0x1000, "bootloader.bin"),
+            (0x8000, "partitions.bin"),
+            (0x10000, "firmware.bin"),
+        ):
+            data = (BUILD / name).read_bytes()
+            image[offset : offset + len(data)] = data
+        self.flash.write_bytes(image)
+
+    def damage(self, partition: str, seed: int) -> None:
+        """Overwrites a partition with random bytes."""
+        offset, size = partitions()[partition]
+        with self.flash.open("r+b") as f:
+            f.seek(offset)
+            f.write(random.Random(seed).randbytes(size))
+
+    def power_on(self) -> None:
+        assert self._process is None
+        self.lines = []
+        self._process = subprocess.Popen(
+            [QEMU, "-machine", "esp32", "-m", "4M", "-display", "none", "-monitor", "none",
+             "-serial", "stdio", "-drive", f"file={self.flash},if=mtd,format=raw",
+             "-nic", "user,model=open_eth"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        )  # fmt: skip
+        threading.Thread(target=self._read, args=(self._process, self.lines), daemon=True).start()
+
+    def _read(self, process: subprocess.Popen, lines: list[str]) -> None:
+        for raw in process.stdout:
+            self.log.write(raw)
+            self.log.flush()
+            lines.append(raw.decode(errors="replace").rstrip())
+
+    def kill(self) -> None:
+        """Power cut: SIGKILL, no chance for the firmware or QEMU to finish anything."""
+        if self._process is not None:
+            self._process.kill()
+            self._process.wait()
+            self._process = None
+
+    def wait_line(self, pattern: str, timeout: float = 30, start: int = 0) -> str:
+        def match():
+            return next((line for line in self.lines[start:] if re.search(pattern, line)), None)
+
+        return wait_until(match, f"serial output matching {pattern!r}", timeout)
+
+    def command(self, text: str, reply: str = "^ok") -> str:
+        start = len(self.lines)
+        self._process.stdin.write(text.encode() + b"\n")
+        self._process.stdin.flush()
+        return self.wait_line(reply, 15, start)
+
+    def status(self) -> dict:
+        return json.loads(self.command("status", r'^\{"device"'))
+
+    def commission(self, port: int, config: str) -> None:
+        """First start of a blank device, up to the restart that applies the settings."""
+        self.power_on()
+        self.wait_line("Returned from app_main")
+        self.command(f"broker mqtt://{HOST}:{port}")
+        self.command(f"ntp {HOST}")
+        self.command(f"set {config}")
+        start = len(self.lines)
+        self.command("restart", "restarting")
+        self.wait_line("Returned from app_main", start=start)
+
+
+class Broker:
+    """mosquitto with persistence, so that a stop does not lose what it accepted."""
+
+    def __init__(self, directory: Path, port: int) -> None:
+        self.port = port
+        self._config = directory / "mosquitto.conf"
+        self._config.write_text(
+            f"listener {port} 127.0.0.1\nallow_anonymous true\n"
+            f"persistence true\npersistence_location {directory}/\n"
+            "max_queued_messages 0\n"
+        )
+        self._log = (directory / "mosquitto.log").open("ab")
+        self._process: subprocess.Popen | None = None
+
+    def start(self) -> None:
+        self._process = subprocess.Popen(
+            [MOSQUITTO, "-c", self._config], stdout=self._log, stderr=self._log
+        )
+
+        def listening():
+            with socket.socket() as s:
+                return s.connect_ex(("127.0.0.1", self.port)) == 0
+
+        wait_until(listening, "mosquitto", 10)
+
+    def stop(self) -> None:
+        if self._process is not None:
+            self._process.send_signal(signal.SIGCONT)
+            self._process.terminate()
+            self._process.wait(10)
+            self._process = None
+
+    def freeze(self) -> None:
+        """Connections stay open, but nothing is answered any more."""
+        self._process.send_signal(signal.SIGSTOP)
+
+    def thaw(self) -> None:
+        self._process.send_signal(signal.SIGCONT)
+
+
+class Receiver:
+    """The csm-receiver command line tool, run the way a user runs it."""
+
+    def __init__(self, directory: Path, port: int) -> None:
+        self.db = directory / "readings.db"
+        self._port = port
+        self._log = (directory / "receiver.log").open("ab")
+        self._process: subprocess.Popen | None = None
+
+    def start(self) -> None:
+        self._process = subprocess.Popen(
+            [sys.executable, "-m", "csm_receiver", "collect", "--db", self.db,
+             "--broker", f"127.0.0.1:{self._port}"],
+            stdout=self._log, stderr=self._log,
+        )  # fmt: skip
+        wait_until(self.db.exists, "the database", 10)
+
+    def stop(self) -> None:
+        if self._process is not None:
+            self._process.terminate()
+            self._process.wait(10)
+            self._process = None
+
+    def run(self, command: str) -> tuple[int, str]:
+        done = subprocess.run(
+            [sys.executable, "-m", "csm_receiver", command, "--db", self.db],
+            capture_output=True, text=True,
+        )  # fmt: skip
+        return done.returncode, done.stdout
+
+
+class TimeServer:
+    """Minimal SNTP server on UDP port 123, the only port lwIP asks."""
+
+    NTP_TO_UNIX = 2208988800
+
+    def __init__(self) -> None:
+        self._socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._socket.bind(("0.0.0.0", 123))
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                request, peer = self._socket.recvfrom(256)
+            except OSError:
+                return
+            now = time.time() + self.NTP_TO_UNIX
+            stamp = struct.pack("!II", int(now), int(now % 1 * 2**32))
+            header = struct.pack("!BBbbIII", 0x24, 1, 6, -20, 0, 0, 0x4C4F434C)
+            self._socket.sendto(header + stamp + request[40:48] + stamp + stamp, peer)
+
+    def close(self) -> None:
+        self._socket.close()
