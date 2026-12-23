@@ -2,8 +2,8 @@
 
     uv run --project receiver test/qemu/soak.py [--minutes 5] [--seed 1] [--port 18519]
 
-Cuts the device's power, kills and restarts the broker, and changes temperature and
-sensor at random. Half of the time a killed broker also loses its data. Exit status
+Cuts the device's power, kills and restarts the broker, and changes temperature,
+sensor and alert limits at random. Half of the time a killed broker also loses its data. Exit status
 1 if a number is missing at the end, a record was altered, or an alert was raised or
 cleared twice in a row.
 """
@@ -19,7 +19,10 @@ from pathlib import Path
 from csm_receiver.store import LogReport, Store
 from harness import Broker, Device, Receiver, wait_until
 
-SENSOR = ("sim temp 12", "sim temp 4", "sim temp -3", "sim fault open", "sim fault none")
+COMMANDS = (
+    "sim temp 12", "sim temp 4", "sim temp -3", "sim fault open", "sim fault none",
+    "set delay_s=5 high_c=8", "set delay_s=2 high_c=3.5",
+)  # fmt: skip
 
 
 def disturb(device: Device, broker: Broker, rng: random.Random, seconds: float) -> None:
@@ -28,14 +31,14 @@ def disturb(device: Device, broker: Broker, rng: random.Random, seconds: float) 
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         time.sleep(rng.uniform(0.5, 9))
-        action = rng.choices(("power", "broker", "sensor"), (5, 3, 2))[0]
+        action = rng.choices(("power", "broker", "command"), (5, 3, 3))[0]
         if action == "power":
             device.kill()
             device.power_on()
             device_restarts += 1
-        elif action == "sensor":
+        elif action == "command":
             device.wait_line("console ready")
-            device.command(rng.choice(SENSOR))
+            device.command(rng.choice(COMMANDS))
         elif broker_up:
             broker.crash(lose_data=rng.random() < 0.5)
             broker_up = False
