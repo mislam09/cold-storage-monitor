@@ -60,7 +60,7 @@ Sensor
 - [ ] Look at the data line with a logic analyser, using the cable that will be
       installed. Calculated from the UART settings: reset pulse 521 us, write-0
       pulse 78 us, write-1 and read pulses 9 us, sampled 13 us after the start.
-      The line must be back above 2.2 V before that sample.
+      The line must be back above 2.5 V before that sample.
 - [ ] Data wire removed: `no_device` and a `sensor_fault` alert. Reconnected: the
       alert clears without a restart.
 - [ ] Data wire shorted to ground: `bus_shorted`. Short removed: clears.
