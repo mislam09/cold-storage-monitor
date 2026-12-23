@@ -81,11 +81,11 @@ jobs:
         run: pio run -e qemu -s
       - uses: actions/upload-artifact@v7
         with:
-          name: qemu-image
+          name: firmware
           path: |
-            .pio/build/qemu/bootloader.bin
-            .pio/build/qemu/partitions.bin
-            .pio/build/qemu/firmware.bin
+            .pio/build/*/bootloader.bin
+            .pio/build/*/partitions.bin
+            .pio/build/*/firmware.bin
           include-hidden-files: true
           retention-days: 7
 
@@ -102,8 +102,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: qemu-image
-          path: .pio/build/qemu
+          name: firmware
+          path: .pio/build
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true

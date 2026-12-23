@@ -16,7 +16,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-BUILD = ROOT / ".pio" / "build" / "qemu"
+BUILD = ROOT / ".pio" / "build"
 FLASH_SIZE = 4 * 1024 * 1024
 QEMU = os.environ.get("CSM_QEMU", "qemu-system-xtensa")
 MOSQUITTO = shutil.which("mosquitto") or "/usr/sbin/mosquitto"
@@ -47,18 +47,19 @@ def wait_until(condition: Callable, what: str, timeout: float):
 class Device:
     """One ESP32. The flash file is what survives kill()."""
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, environment: str = "qemu") -> None:
         self.flash = directory / "flash.bin"
         self.log = (directory / "serial.log").open("ab")
         self.lines: list[str] = []
         self._process: subprocess.Popen | None = None
+        self._wiring: list[str] = []
         image = bytearray(b"\xff" * FLASH_SIZE)
         for offset, name in (
             (0x1000, "bootloader.bin"),
             (0x8000, "partitions.bin"),
             (0x10000, "firmware.bin"),
         ):
-            data = (BUILD / name).read_bytes()
+            data = (BUILD / environment / name).read_bytes()
             image[offset : offset + len(data)] = data
         self.flash.write_bytes(image)
 
@@ -69,13 +70,18 @@ class Device:
             f.seek(offset)
             f.write(random.Random(seed).randbytes(size))
 
+    def attach(self, sensor: "WireSensor") -> None:
+        """Connects a sensor to UART1, the 1-Wire bus of the production image."""
+        self._wiring = ["-chardev", f"socket,id=wire,host=127.0.0.1,port={sensor.port}",
+                        "-serial", "chardev:wire"]  # fmt: skip
+
     def power_on(self) -> None:
         assert self._process is None
         self.lines = []
         self._process = subprocess.Popen(
             [QEMU, "-machine", "esp32", "-m", "4M", "-display", "none", "-monitor", "none",
              "-serial", "stdio", "-drive", f"file={self.flash},if=mtd,format=raw",
-             "-nic", "user,model=open_eth"],
+             "-nic", "user,model=open_eth", *self._wiring],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )  # fmt: skip
         threading.Thread(target=self._read, args=(self._process, self.lines), daemon=True).start()
@@ -189,6 +195,69 @@ class Receiver:
             capture_output=True, text=True,
         )  # fmt: skip
         return done.returncode, done.stdout
+
+
+class WireSensor:
+    """A DS18B20 seen from the UART that generates the time slots.
+
+    Every UART byte is one slot. The bus is open-drain, so the byte that comes
+    back is the byte that was sent, with some bits pulled low by the sensor.
+    """
+
+    RESET, SLOT_1, SLOT_0 = 0xF0, 0xFF, 0x00
+
+    def __init__(self) -> None:
+        self.celsius = 4.0
+        self.connected = True
+        self.line_low = False
+        self._scratchpad = self._encode(85.0)
+        self._listener = socket.create_server(("127.0.0.1", 0))
+        self.port = self._listener.getsockname()[1]
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def close(self) -> None:
+        self._listener.close()
+
+    @staticmethod
+    def _encode(celsius: float) -> bytes:
+        pad = struct.pack("<h", round(celsius * 16)) + bytes([0x4B, 0x46, 0x7F, 0xFF, 0x0C, 0x10])
+        crc = 0
+        for byte in pad:
+            crc ^= byte
+            for _ in range(8):
+                crc = crc >> 1 ^ (0x8C if crc & 1 else 0)
+        return pad + bytes([crc])
+
+    def _serve(self) -> None:
+        connection, _ = self._listener.accept()
+        connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        command: list[int] = []
+        answer: list[int] = []
+        while data := connection.recv(1):
+            sent = data[0]
+            if self.line_low:
+                continue  # no edges, so the receiver sees nothing at all
+            back = sent
+            if sent == self.RESET:
+                command, answer = [], []
+                back = 0xE0 if self.connected else sent
+            elif self.connected and answer:
+                back = self.SLOT_1 if answer.pop(0) else 0xFC
+            elif self.connected:
+                command.append(1 if sent == self.SLOT_1 else 0)
+                if len(command) == 16:
+                    answer = self._execute(command)
+            connection.sendall(bytes([back]))
+
+    def _execute(self, bits: list[int]) -> list[int]:
+        skip_rom, function = (sum(b << i for i, b in enumerate(bits[n : n + 8])) for n in (0, 8))
+        if skip_rom != 0xCC:
+            return []
+        if function == 0x44:
+            self._scratchpad = self._encode(self.celsius)
+        if function != 0xBE:
+            return []
+        return [byte >> i & 1 for byte in self._scratchpad for i in range(8)]
 
 
 class TimeServer:

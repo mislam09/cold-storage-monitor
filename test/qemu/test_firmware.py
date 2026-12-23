@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from harness import TimeServer, wait_until
+from harness import Device, TimeServer, WireSensor, wait_until
 
 CONFIG = "interval_s=1 delay_s=5 fault_samples=2 max_rate_c_per_min=600"
 
@@ -202,3 +202,44 @@ def test_readings_before_time_sync_are_dated_later(bench):
     assert all(now - 180 < moment <= now + 1 for moment in dated.values())
     # The boot before never saw a clock, so its readings stay undated.
     assert all(r[5] is None for r in bench.readings() if r[3] != boot)
+
+
+def test_production_image_reads_the_sensor_and_survives_wiring_faults(tmp_path):
+    """The image for real hardware, with the real 1-Wire driver.
+
+    QEMU has no Wi-Fi, so no network is configured and readings stay in flash.
+    """
+    device, sensor = Device(tmp_path, "esp32"), WireSensor()
+    device.attach(sensor)
+    device.power_on()
+
+    def shows(**expected):
+        def match():
+            status = device.status()
+            return status if all(status.get(k) == v for k, v in expected.items()) else None
+
+        return wait_until(match, str(expected), 30)
+
+    try:
+        device.wait_line("Returned from app_main")
+        device.command("set interval_s=1 fault_samples=2 delay_s=0 max_rate_c_per_min=600")
+        assert "sim" not in shows(temp_c=4.0, active=[])
+        sensor.celsius = -3.5
+        shows(temp_c=-3.5, active=["low"])
+        sensor.celsius = 4.5
+        shows(temp_c=4.5, active=[])
+
+        sensor.connected = False
+        assert "temp_c" not in shows(fault="no_device", active=["sensor_fault"])
+        sensor.connected = True
+        shows(temp_c=4.5, active=[])
+
+        sensor.line_low = True
+        assert "temp_c" not in shows(fault="bus_shorted", active=["sensor_fault"])
+        sensor.line_low = False
+        status = shows(temp_c=4.5, active=[])
+        assert status["boot"] == 1
+        assert status["events"]["pending"] == 6
+    finally:
+        device.kill()
+        sensor.close()
