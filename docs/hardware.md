@@ -57,8 +57,10 @@ Sensor
 
 - [ ] `status` shows a `temp_c` that agrees with a reference thermometer, at room
       temperature and in an ice bath.
-- [ ] A logic analyser shows a reset pulse of at least 480 us and read slots
-      sampled within 15 us of their start, with the cable that will be used.
+- [ ] Look at the data line with a logic analyser, using the cable that will be
+      installed. Calculated from the UART settings: reset pulse 521 us, write-0
+      pulse 78 us, write-1 and read pulses 9 us, sampled 13 us after the start.
+      The line must be back above 2.2 V before that sample.
 - [ ] Data wire removed: `no_device` and a `sensor_fault` alert. Reconnected: the
       alert clears without a restart.
 - [ ] Data wire shorted to ground: `bus_shorted`. Short removed: clears.
