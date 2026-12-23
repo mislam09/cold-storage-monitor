@@ -233,7 +233,7 @@ alerts.
 The QEMU tests start mosquitto on ports 18510 and up (`CSM_TEST_PORT`). One of
 them runs a time server on UDP port 123. Linux allows that after
 `sudo sysctl -w net.ipv4.ip_unprivileged_port_start=123`. CI runs all of the
-above on every push.
+above except the soak run on every push.
 
 ## Measurements
 
