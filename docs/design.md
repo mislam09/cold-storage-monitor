@@ -130,9 +130,20 @@ When the clock is first set, or moves by more than drift explains, the device st
 a `time` event. A difference counts as drift below 2 s, or below 100 ppm of the time
 since the last synchronisation. The event contains the size of the step, the number
 of the last reading before it and the id of the readings log. With it the receiver
-dates readings taken before the first synchronisation, and corrects those taken
-under a wrong clock. The log id is needed because boot numbers start again at 1 when
-the flash is erased.
+dates readings taken before the first synchronisation. The log id is needed because
+boot numbers start again at 1 when the flash is erased.
+
+After a step the receiver also has to decide about the readings before it. The event
+says whether the time server had agreed with the old clock at least once
+(`"was_confirmed":true`):
+
+- If not, there are two answers and the later one counts. The receiver moves the
+  readings taken under the old clock by the size of the step.
+- If it had, these readings keep their time. One wrong answer therefore cannot move
+  a whole boot, and a right answer after it corrects only what lies in between.
+  `report` names such a step, because one of the two times must be wrong. If the
+  server was wrong for several synchronisations in a row, the readings taken in that
+  time stay wrong.
 
 Alert delays within one boot use the time since boot, so clock steps do not
 affect them.

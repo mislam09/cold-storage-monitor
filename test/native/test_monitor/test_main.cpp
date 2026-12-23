@@ -166,6 +166,22 @@ void test_clock_steps() {
     TEST_ASSERT_EQUAL_UINT32(1, r.deliver().count_events("\"step_s\":-3601"));
 }
 
+// The receiver must not date readings anew that were taken under a clock which
+// a second answer had confirmed. One wrong answer would shift the whole boot.
+void test_a_step_says_whether_the_clock_before_was_confirmed() {
+    constexpr int64_t kHourMs = 3600 * 1000;
+    Rig r;
+    r.d->monitor.on_time_sync(0, kEpochMs);
+    r.d->monitor.on_time_sync(kHourMs, kEpochMs + kHourMs);
+    r.d->monitor.on_time_sync(2 * kHourMs, kEpochMs + 3 * kHourMs);  // wrong
+    r.d->monitor.on_time_sync(3 * kHourMs, kEpochMs + 3 * kHourMs);  // right again
+    Broker& b = r.deliver();
+    TEST_ASSERT_EQUAL_UINT32(3, b.count_events("\"type\":\"time\""));
+    TEST_ASSERT_EQUAL_UINT32(1, b.count_events("\"was_confirmed\""));
+    TEST_ASSERT_EQUAL_UINT32(1, b.count_events("\"step_s\":3600,\"was_confirmed\":true"));
+    TEST_ASSERT_EQUAL_UINT32(1, b.count_events("\"step_s\":-3600"));
+}
+
 void test_drift_of_a_long_outage_is_not_a_step() {
     constexpr uint64_t kMonthMs = 30ull * 86400 * 1000;
     Rig r;
@@ -284,6 +300,7 @@ int main() {
     RUN_TEST(test_boot_number_never_repeats);
     RUN_TEST(test_readings_before_and_after_time_sync);
     RUN_TEST(test_clock_steps);
+    RUN_TEST(test_a_step_says_whether_the_clock_before_was_confirmed);
     RUN_TEST(test_drift_of_a_long_outage_is_not_a_step);
     RUN_TEST(test_events_name_the_readings_log);
     RUN_TEST(test_clock_step_does_not_disturb_alert_timing);

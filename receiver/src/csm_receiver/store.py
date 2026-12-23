@@ -13,7 +13,7 @@ import time
 from collections import defaultdict, deque
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
-from itertools import pairwise
+from itertools import pairwise, takewhile
 from pathlib import Path
 
 MAX_INTERVAL_S = 3600  # that the firmware accepts
@@ -125,14 +125,17 @@ class _ClockSet:
     before: int  # records with a lower number were taken before the clock was set
     offset_ms: int
     step_s: int
+    was_confirmed: bool  # the time server had agreed with the clock before
 
 
 class _Clock:
     """Finds the time of a record.
 
     The time in the record itself is the best one, because the device corrects the
-    drift of its crystal all the time. It needs a correction only if the clock was
-    stepped later in the same boot. A record without a time was taken before the
+    drift of its crystal all the time. It needs a correction only if the next answer
+    of the time server in the same boot was a different time. If the server had
+    confirmed the clock before that, the record keeps its time: a single wrong
+    answer must not move a whole boot. A record without a time was taken before the
     first synchronisation and gets its time from there.
 
     Boot numbers start again when the flash is erased. So a time event applies only
@@ -147,11 +150,13 @@ class _Clock:
             " ORDER BY device, log, seq"
         ):
             body = json.loads(text)
-            offset_ms, step_s = ts * 1000 - up_ms, body.get("step_s", 0)
-            self._sets[device, "event", log, boot].append(_ClockSet(seq, offset_ms, step_s))
+            applies_to = [("event", log, seq)]
             if "readings_log" in body:
-                self._sets[device, "reading", body["readings_log"], boot].append(
-                    _ClockSet(body["reading"] + 1, offset_ms, step_s)
+                applies_to.append(("reading", body["readings_log"], body["reading"] + 1))
+            step_s, was_confirmed = body.get("step_s", 0), body.get("was_confirmed", False)
+            for stream, name, before in applies_to:
+                self._sets[device, stream, name, boot].append(
+                    _ClockSet(before, ts * 1000 - up_ms, step_s, was_confirmed)
                 )
 
     def time(
@@ -162,7 +167,7 @@ class _Clock:
             if not later:
                 return None
             ts = (up_ms + later.pop(0).offset_ms) // 1000
-        return ts + sum(s.step_s for s in later)
+        return ts + sum(s.step_s for s in takewhile(lambda s: not s.was_confirmed, later))
 
 
 class Store:
@@ -346,6 +351,20 @@ class Store:
                 pauses.append(Pause(seq, start, round(seconds), boot != next_boot))
         return pauses, unknown
 
+    def disputed_steps(self, device: str, log: str) -> list[tuple[int, int]]:
+        """Clock steps in a readings log against a time that was confirmed before.
+
+        One of the two times is wrong, and nothing tells which. Each step is given as
+        the number of the last reading before it and its size in seconds.
+        """
+        return self._db.execute(
+            "SELECT json_extract(body, '$.reading'), json_extract(body, '$.step_s') FROM record"
+            " WHERE device = ? AND stream = 'event' AND json_extract(body, '$.type') = 'time'"
+            " AND json_extract(body, '$.was_confirmed')"
+            " AND json_extract(body, '$.readings_log') = ? ORDER BY boot, seq",
+            (device, log),
+        ).fetchall()
+
     def _gaps(self, key: Sequence[str], start: int) -> Iterator[Gap]:
         """Missing numbers from `start` up, as far as they are known to exist."""
         oldest, following, undelivered_from = self._db.execute(
@@ -457,6 +476,8 @@ def _check_content(stream: str, body: dict) -> None:
         _integer(body, "reading")
     if "step_s" in body and (type(body["step_s"]) is not int or not abs(body["step_s"]) < 2**32):
         raise InvalidRecord("step_s is not a valid number")
+    if "was_confirmed" in body and (body["was_confirmed"] is not True or "step_s" not in body):
+        raise InvalidRecord("was_confirmed is not valid")
     if stream == "event" and body.get("type") == "config":
         for name in ("reading", "interval_s", "delay_s", "fault_samples"):
             _integer(body, name)

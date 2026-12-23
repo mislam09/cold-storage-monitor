@@ -27,7 +27,7 @@ static_assert(sizeof(FlashReading) == sizeof(ReadingBytes));
 struct __attribute__((packed)) FlashEvent {
     FlashStamp at;
     uint8_t kind_flags;
-    uint8_t transitions;
+    uint8_t transitions;  // or clock_was_confirmed, depending on the kind
     uint32_t epoch_s;
     int32_t value;  // temp or clock_step_s, depending on the kind
     uint32_t reading_seq;
@@ -103,7 +103,8 @@ EventBytes pack(const Event& e) {
     FlashEvent f{};
     f.at = pack_stamp(e.at);
     f.kind_flags = static_cast<uint8_t>(static_cast<uint8_t>(e.kind) | (e.simulated ? kSimulated : 0));
-    f.transitions = static_cast<uint8_t>(e.raised | (e.cleared << 4));
+    f.transitions = e.kind == EventKind::kTimeSync ? static_cast<uint8_t>(e.clock_was_confirmed)
+                                                   : static_cast<uint8_t>(e.raised | (e.cleared << 4));
     f.epoch_s = e.at.epoch_s;
     f.value = e.kind == EventKind::kTimeSync ? e.clock_step_s : e.temp;
     f.reading_seq = e.reading_seq;
@@ -132,12 +133,13 @@ Event unpack(const EventBytes& bytes) {
     e.at = unpack_stamp(f.at, f.epoch_s);
     e.kind = static_cast<EventKind>(f.kind_flags & ~kSimulated);
     e.simulated = (f.kind_flags & kSimulated) != 0;
-    e.raised = f.transitions & 0x0F;
-    e.cleared = f.transitions >> 4;
     e.status = static_cast<SensorStatus>(f.status);
     if (e.kind == EventKind::kTimeSync) {
         e.clock_step_s = f.value;
+        e.clock_was_confirmed = f.transitions != 0;
     } else {
+        e.raised = f.transitions & 0x0F;
+        e.cleared = f.transitions >> 4;
         e.temp = f.value;
     }
     e.reading_seq = f.reading_seq;

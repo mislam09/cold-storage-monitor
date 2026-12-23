@@ -30,8 +30,9 @@ WallClock::Sync WallClock::set(uint64_t up_ms, int64_t epoch_ms, int32_t& step_s
     offset_ms_ = offset;
     set_at_ms_ = up_ms;
     synced_ = true;
+    confirmed_ = !first && change > -explained && change < explained;
     if (first) return Sync::kFirst;
-    if (change > -explained && change < explained) return Sync::kDrift;
+    if (confirmed_) return Sync::kDrift;
     step_s = static_cast<int32_t>(std::clamp<int64_t>(change / 1000, INT32_MIN, INT32_MAX));
     return Sync::kStep;
 }
@@ -144,12 +145,14 @@ void Monitor::evaluate(const Reading& reading, uint32_t seq) {
 
 void Monitor::on_time_sync(uint64_t up_ms, int64_t epoch_ms) {
     int32_t step_s;
+    const bool was_confirmed = clock_.confirmed();
     const WallClock::Sync result = clock_.set(up_ms, epoch_ms, step_s);
     if (result != WallClock::Sync::kFirst && result != WallClock::Sync::kStep) return;
     Event event;
     event.at = {options_.boot, up_ms, clock_.epoch_s(up_ms)};
     event.kind = EventKind::kTimeSync;
     event.clock_step_s = step_s;
+    event.clock_was_confirmed = was_confirmed;
     append_event(event);
 }
 

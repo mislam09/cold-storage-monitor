@@ -17,7 +17,8 @@ public:
 
     // A difference is drift, and corrected without an event, if it is below
     // kStepMs or if a crystal that is off by kDriftPpm explains it. Readings taken
-    // before a step are dated anew by the receiver, those before drift are not.
+    // before a step are dated anew by the receiver, unless their clock was
+    // confirmed. Those before drift are not.
     static constexpr int64_t kStepMs = 2000;
     static constexpr int64_t kDriftPpm = 100;
     // 2026-01-01. A server that reports less has no valid time either.
@@ -25,11 +26,14 @@ public:
 
     Sync set(uint64_t up_ms, int64_t epoch_ms, int32_t& step_s);
     uint32_t epoch_s(uint64_t up_ms) const;
+    // The time server was asked again since the clock was set, and agreed.
+    bool confirmed() const { return confirmed_; }
 
 private:
     int64_t offset_ms_ = 0;
     uint64_t set_at_ms_ = 0;
     bool synced_ = false;
+    bool confirmed_ = false;
 };
 
 // The sampling side: validates a sample, stores it, applies the alert rules and

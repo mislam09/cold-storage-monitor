@@ -22,11 +22,11 @@ def reading(seq, *, boot=1, up_ms=None, log="aa", temp_c=4.0, **extra):
     return json.dumps(body).encode()
 
 
-def time_event(seq, boot, up_ms, ts, *, after=0, step_s=0, log="aa"):
+def time_event(seq, boot, up_ms, ts, *, after=0, step_s=0, log="aa", **extra):
     """The clock was set after reading `after` of readings log `log`."""
     body = {
         "log": f"e{log}", "seq": seq, "boot": boot, "up_ms": up_ms, "ts": ts, "type": "time",
-        "step_s": step_s, "readings_log": log, "reading": after,
+        "step_s": step_s, "readings_log": log, "reading": after, **extra,
     }  # fmt: skip
     return json.dumps(body).encode()
 
@@ -175,6 +175,41 @@ def test_clock_steps_correct_what_was_dated_before_them(store):
     store.add(DEVICE, "reading", reading(4, up_ms=70_000, ts=1790000070))
     assert [r[5] - 1790000000 for r in store.readings()] == [10, 30, 50, 70]
     assert next(store.events("alert"))[1] == 1790000050
+
+
+def test_one_wrong_answer_does_not_shift_readings_under_a_confirmed_clock(store):
+    # The time server agreed with the clock several times. Then it is an hour ahead
+    # once, and the device restarts before it is asked again.
+    start, hour = 1790000000, 3600
+    store.add(DEVICE, "reading", reading(1, up_ms=10_000))
+    store.add(DEVICE, "event", time_event(1, 1, 20_000, start + 20, after=1))
+    store.add(DEVICE, "reading", reading(2, up_ms=30_000, ts=start + 30))
+    wrong = {"after": 2, "step_s": hour, "was_confirmed": True}
+    store.add(DEVICE, "event", time_event(2, 1, 40_000, start + 40 + hour, **wrong))
+    store.add(DEVICE, "reading", reading(3, up_ms=50_000, ts=start + 50 + hour))
+    store.add(DEVICE, "event", time_event(3, 2, 5_000, start + 65, after=3))
+    store.add(DEVICE, "reading", reading(4, boot=2, up_ms=10_000, ts=start + 70))
+    assert [r[5] - start for r in store.readings()] == [10, 30, 50 + hour, 70]
+    assert store.disputed_steps(DEVICE, "aa") == [(2, hour)]
+
+
+def test_a_right_answer_after_the_wrong_one_corrects_only_what_lies_between(store):
+    start, hour = 1790000000, 3600
+    store.add(DEVICE, "event", time_event(1, 1, 0, start))
+    store.add(DEVICE, "reading", reading(1, up_ms=10_000, ts=start + 10))
+    wrong = {"after": 1, "step_s": hour, "was_confirmed": True}
+    store.add(DEVICE, "event", time_event(2, 1, 20_000, start + 20 + hour, **wrong))
+    store.add(DEVICE, "reading", reading(2, up_ms=30_000, ts=start + 30 + hour))
+    store.add(DEVICE, "event", time_event(3, 1, 40_000, start + 40, after=2, step_s=-hour))
+    store.add(DEVICE, "reading", reading(3, up_ms=50_000, ts=start + 50))
+    assert [r[5] - start for r in store.readings()] == [10, 30, 50]
+
+
+@pytest.mark.parametrize("change", [{"was_confirmed": "yes"}, {"step_s": None}, {"reading": None}])
+def test_unusable_time_events_are_refused(store, change):
+    body = json.loads(time_event(1, 1, 5, 1790000000, step_s=60, was_confirmed=True)) | change
+    with pytest.raises(InvalidRecord):
+        store.add(DEVICE, "event", json.dumps(body).encode())
 
 
 def config_event(seq, after, interval_s):

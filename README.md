@@ -184,6 +184,11 @@ tasks, and what happens when each queue is full.
 - There is no battery. While the power is off nothing is measured. `report` lists
   such pauses if they are longer than one and a half sampling intervals.
 - A reading that is damaged in flash is lost. `report` names it.
+- Dates are only as good as the time server. A single wrong answer is corrected by the
+  next right one. If the device restarts before that, or the server gives the same wrong
+  time twice, the readings taken in the meantime keep the wrong date. So do the readings
+  before it if the server had answered only once since the device started. `report`
+  shows when the server contradicted a time that it had confirmed.
 - If the settings partition is damaged, the device keeps measuring with default
   limits, but Wi-Fi and broker must be entered again.
 - No update over the air. The log partitions do not work with ESP32 flash

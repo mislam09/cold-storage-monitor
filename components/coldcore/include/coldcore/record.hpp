@@ -81,6 +81,7 @@ struct Event {
     SensorStatus status = SensorStatus::kOk;
     MilliC temp = 0;           // kAlert: the sample that caused the change, if status is kOk
     int32_t clock_step_s = 0;  // kTimeSync: change against the previous clock, 0 for the first
+    bool clock_was_confirmed = false;  // kTimeSync: a second answer had agreed with the previous clock
     AlertRules rules;
     uint32_t interval_s = 0;
     uint32_t readings_log = 0;  // id of the log that reading_seq refers to

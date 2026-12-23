@@ -139,7 +139,9 @@ size_t encode_event(uint32_t log_id, uint32_t seq, const Event& e, char* out, si
     write_identity(json, log_id, seq, e.at, e.simulated);
     json.hex("readings_log", e.readings_log).number("reading", e.reading_seq);
     if (e.kind == EventKind::kTimeSync) {
-        json.text("type", "time").number("step_s", e.clock_step_s).end();
+        json.text("type", "time").number("step_s", e.clock_step_s);
+        if (e.clock_was_confirmed) json.flag("was_confirmed", true);
+        json.end();
         return json.length();
     }
     if (e.kind == EventKind::kConfig) {

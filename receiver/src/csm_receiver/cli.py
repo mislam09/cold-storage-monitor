@@ -55,6 +55,11 @@ def _report(args: argparse.Namespace) -> int:
             print("  complete")
         if r.stream == "reading":
             _print_pauses(*store.pauses(r.device, r.log))
+            for after, step_s in store.disputed_steps(r.device, r.log):
+                print(
+                    f"  clock moved by {step_s:+d} s after number {after}, against an earlier"
+                    " confirmed time: one of the two is wrong"
+                )
     return 0 if complete else 1
 
 
