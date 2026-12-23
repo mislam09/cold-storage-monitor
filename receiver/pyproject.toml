@@ -1,6 +1,6 @@
 [project]
 name = "csm-receiver"
-version = "1.0.0"
+version = "0.9.0"
 description = "Stores readings from Cold Storage Monitor devices and reports gaps"
 requires-python = ">=3.11"
 license = "MIT"
