@@ -13,8 +13,8 @@ if(CONFIG_CSM_SIMULATION)
     list(APPEND sources network_openeth.cpp sensor_bus_simulated.cpp)
     set(platform_requires coldsim)
 else()
-    list(APPEND sources network_wifi.cpp sensor_bus_rmt.cpp)
-    set(platform_requires onewire_bus esp_wifi)
+    list(APPEND sources network_wifi.cpp sensor_bus_uart.cpp)
+    set(platform_requires onewire_bus esp_driver_gpio esp_wifi)
 endif()
 
 idf_component_register(

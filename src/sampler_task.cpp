@@ -75,8 +75,8 @@ void Sampler::wait_until(uint64_t& due_ms) {
 
 void Sampler::sample() {
     const uint64_t at_ms = uptime_ms();
-    csm::SensorResult result;
-    if (sensor_.start_conversion()) {
+    csm::SensorResult result{sensor_.start_conversion(), 0};
+    if (result.status == csm::SensorStatus::kOk) {
         // The first tick may be almost over already, hence one more.
         vTaskDelay(pdMS_TO_TICKS(csm::Ds18b20::kConversionMs) + 1);
         result = sensor_.read_temperature();

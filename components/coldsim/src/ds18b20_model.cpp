@@ -18,12 +18,14 @@ void Ds18b20Model::store(int16_t raw) {
     scratchpad_[8] = crc8_maxim(scratchpad_.data(), 8);
 }
 
-bool Ds18b20Model::reset() {
+OneWireBus::Reset Ds18b20Model::reset() {
     selected_ = reading_ = false;
-    return fault_ != Fault::kDisconnected;
+    if (fault_ == Fault::kDisconnected) return Reset::kSilence;
+    return fault_ == Fault::kShorted ? Reset::kLineLow : Reset::kPresence;
 }
 
 bool Ds18b20Model::write(const uint8_t* data, size_t len) {
+    if (fault_ == Fault::kShortedInWrite) return false;
     for (size_t i = 0; i < len; ++i) {
         if (!selected_) {
             selected_ = data[i] == 0xCC;
@@ -41,7 +43,7 @@ bool Ds18b20Model::write(const uint8_t* data, size_t len) {
 }
 
 bool Ds18b20Model::read(uint8_t* data, size_t len) {
-    if (fault_ == Fault::kShorted) {
+    if (fault_ == Fault::kShorted || fault_ == Fault::kShortedInRead) {
         std::memset(data, 0x00, len);
         return true;
     }

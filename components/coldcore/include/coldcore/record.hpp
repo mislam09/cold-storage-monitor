@@ -12,7 +12,7 @@ using MilliC = int32_t;
 enum class SensorStatus : uint8_t {
     kOk = 0,
     kNoDevice = 1,         // no presence pulse, or the bus floats high
-    kBusShorted = 2,       // the scratchpad reads as all zeros
+    kBusShorted = 2,       // the data line stays low
     kCrcMismatch = 3,      // still wrong after retries
     kPowerOnValue = 4,     // 85 C: the sensor reset and never converted
     kOutOfRange = 5,       // outside the configured plausible range

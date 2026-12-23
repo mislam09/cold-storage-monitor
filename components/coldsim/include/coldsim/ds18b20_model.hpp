@@ -12,7 +12,15 @@ namespace csm::sim {
 // firmware. Never linked into the production firmware.
 class Ds18b20Model final : public OneWireBus {
 public:
-    enum class Fault : uint8_t { kNone, kDisconnected, kShorted, kNoisy, kFrozen };
+    enum class Fault : uint8_t {
+        kNone,
+        kDisconnected,
+        kShorted,           // the line is low from the start
+        kShortedInWrite,    // the line goes low once the device has answered
+        kShortedInRead,     // the line goes low after the command
+        kNoisy,
+        kFrozen,
+    };
 
     Ds18b20Model() { power_on(); }
 
@@ -24,7 +32,7 @@ public:
     // commands are lost, as happens while the supply is still rising.
     void power_on(int lost_conversions = 0);
 
-    bool reset() override;
+    Reset reset() override;
     bool write(const uint8_t* data, size_t len) override;
     bool read(uint8_t* data, size_t len) override;
 

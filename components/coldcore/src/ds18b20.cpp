@@ -31,18 +31,25 @@ SensorResult decode(const std::array<uint8_t, 9>& pad) {
 
 }  // namespace
 
-bool Ds18b20::start_conversion() {
-    const uint8_t command[] = {kSkipRom, kConvertT};
-    return bus_.reset() && bus_.write(command, sizeof command);
+SensorStatus Ds18b20::select(uint8_t command) {
+    switch (bus_.reset()) {
+        case OneWireBus::Reset::kSilence: return SensorStatus::kNoDevice;
+        case OneWireBus::Reset::kLineLow: return SensorStatus::kBusShorted;
+        case OneWireBus::Reset::kPresence: break;
+    }
+    const uint8_t bytes[] = {kSkipRom, command};
+    return bus_.write(bytes, sizeof bytes) ? SensorStatus::kOk : SensorStatus::kBusShorted;
 }
+
+SensorStatus Ds18b20::start_conversion() { return select(kConvertT); }
 
 SensorResult Ds18b20::read_temperature() {
     SensorResult result;
     for (int attempt = 0; attempt < kReadAttempts; ++attempt) {
-        const uint8_t command[] = {kSkipRom, kReadScratchpad};
         std::array<uint8_t, 9> pad{};
-        if (!bus_.reset() || !bus_.write(command, sizeof command) ||
-            !bus_.read(pad.data(), pad.size())) {
+        result = {select(kReadScratchpad), 0};
+        if (result.status != SensorStatus::kOk) continue;
+        if (!bus_.read(pad.data(), pad.size())) {
             result = {SensorStatus::kNoDevice, 0};
             continue;
         }

@@ -24,7 +24,7 @@ public:
         nvs_close(nvs);
     }
 
-    bool reset() override {
+    Reset reset() override {
         while (hang_) vTaskDelay(portMAX_DELAY);
         std::lock_guard guard(lock_);
         // One LSB of ripple, as a real sensor shows. A constant value would

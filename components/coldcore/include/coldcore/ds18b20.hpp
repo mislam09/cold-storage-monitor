@@ -9,10 +9,17 @@ namespace csm {
 
 class OneWireBus {
 public:
+    enum class Reset : uint8_t {
+        kPresence,  // a device answered
+        kSilence,   // the line works, nobody answered
+        kLineLow,   // the line does not come up: shorted, or no pull-up
+    };
+
     virtual ~OneWireBus() = default;
-    // Sends a reset pulse. Returns true if a device answered with a presence pulse.
-    virtual bool reset() = 0;
+    virtual Reset reset() = 0;
+    // Returns false if the line did not follow, for example because it is held low.
     virtual bool write(const uint8_t* data, size_t len) = 0;
+    // Returns false if the time slots could not be generated.
     virtual bool read(uint8_t* data, size_t len) = 0;
 };
 
@@ -31,10 +38,13 @@ public:
 
     explicit Ds18b20(OneWireBus& bus) : bus_(bus) {}
 
-    bool start_conversion();
+    // Returns kOk if the conversion is running.
+    SensorStatus start_conversion();
     SensorResult read_temperature();
 
 private:
+    SensorStatus select(uint8_t command);
+
     OneWireBus& bus_;
 };
 

@@ -4,7 +4,7 @@
 
 #include "coldcore/ds18b20.hpp"
 
-// The 1-Wire bus of this build: the RMT driver, or a simulated DS18B20.
+// The 1-Wire bus of this build: UART1, or a simulated DS18B20.
 csm::OneWireBus& sensor_bus();
 
 // Controls the simulated sensor. Production builds do not have the command.

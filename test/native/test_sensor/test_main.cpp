@@ -15,7 +15,8 @@ namespace {
 
 SensorResult measure(sim::Ds18b20Model& model) {
     Ds18b20 sensor(model);
-    if (!sensor.start_conversion()) return {SensorStatus::kNoDevice, 0};
+    const SensorStatus started = sensor.start_conversion();
+    if (started != SensorStatus::kOk) return {started, 0};
     return sensor.read_temperature();
 }
 
@@ -56,8 +57,12 @@ void test_wiring_faults() {
     sim::Ds18b20Model model;
     model.set_fault(Fault::kDisconnected);
     ASSERT_STATUS(SensorStatus::kNoDevice, measure(model).status);
-    // All zeros pass the CRC and would read as 0.0 C, a plausible temperature.
     model.set_fault(Fault::kShorted);
+    ASSERT_STATUS(SensorStatus::kBusShorted, measure(model).status);
+    model.set_fault(Fault::kShortedInWrite);
+    ASSERT_STATUS(SensorStatus::kBusShorted, measure(model).status);
+    // All zeros pass the CRC and would read as 0.0 C, a plausible temperature.
+    model.set_fault(Fault::kShortedInRead);
     ASSERT_STATUS(SensorStatus::kBusShorted, measure(model).status);
     model.set_fault(Fault::kNoisy);
     ASSERT_STATUS(SensorStatus::kCrcMismatch, measure(model).status);
