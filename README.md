@@ -189,6 +189,9 @@ pio run -e qemu -e esp32      # images for the next step
 uv run --project receiver pytest test/qemu -n 4
 ```
 
+`test/qemu/soak.py` goes on for longer: it cuts the power, kills the broker and
+disturbs the sensor at random, then checks numbering and alerts.
+
 The QEMU tests start mosquitto on ports 18510 and up (`CSM_TEST_PORT`). One of
 them runs a time server on UDP port 123. Linux allows that after
 `sudo sysctl -w net.ipv4.ip_unprivileged_port_start=123`. CI runs all of the
