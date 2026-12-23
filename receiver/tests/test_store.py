@@ -261,6 +261,9 @@ def test_any_event_tells_the_interval(store):
     assert store.interval_known_from(DEVICE, "aa") == 3
     assert store.pauses(DEVICE, "aa") == ([Pause(3, 1789999900, 1800, False)], 0)
     store.add(DEVICE, "event", config_event(1, after=0, interval_s=60))
+    untyped = json.loads(config_event(2, after=4, interval_s=60))
+    del untyped["type"]
+    store.add(DEVICE, "event", json.dumps(untyped).encode())
     assert store.interval_known_from(DEVICE, "aa") == 1
     assert [p.after for p in store.pauses(DEVICE, "aa")[0]] == [1, 2, 3]
 

@@ -358,7 +358,8 @@ class Store:
         event the interval did not change, so it held at that reading already.
         """
         return self._db.execute(
-            "SELECT json_extract(body, '$.reading') - (json_extract(body, '$.type') != 'config'),"
+            "SELECT json_extract(body, '$.reading')"
+            " - (json_extract(body, '$.type') IS NOT 'config'),"
             " json_extract(body, '$.interval_s') FROM record"
             " WHERE device = ? AND stream = 'event'"
             " AND json_extract(body, '$.interval_s') IS NOT NULL"
