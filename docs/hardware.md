@@ -83,6 +83,9 @@ Network
 - [ ] Wrong password, broker address that does not exist, DHCP server off:
       sampling continues, `missed_samples` stays 0.
 - [ ] Weak signal: no restarts, and `ack_timeouts` recovers.
+- [ ] A supply that is too weak for Wi-Fi: `reset` shows `brownout`, and after three
+      such starts in a row the device measures for ten minutes before it tries
+      again. The console still accepts commands.
 
 Long run
 

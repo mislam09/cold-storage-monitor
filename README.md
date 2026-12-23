@@ -20,7 +20,7 @@ tests and from Espressif's QEMU. See [what was tested where](#what-was-tested-wh
   holds 32,385 readings, which is 22 days at one per minute.
 - Raises high and low temperature alerts after a configurable delay, so that an
   opened door does not cause one. An alert that is open during a restart stays
-  open and is not raised twice.
+  open and is not raised twice. New limits apply to new readings only.
 - Recognises a missing, shorted, stuck or implausible sensor. A sensor fault is
   its own alert and is never reported as a temperature.
 - Sends stored readings after a reconnect, without holding up new readings and
@@ -51,9 +51,19 @@ $ csm-receiver alerts
 
 You need [PlatformIO Core](https://docs.platformio.org/en/latest/core/installation/index.html),
 [uv](https://docs.astral.sh/uv/), mosquitto, and the `qemu-xtensa` build from
-[Espressif's QEMU releases](https://github.com/espressif/qemu/releases). The first
-firmware build downloads ESP-IDF and takes several minutes. The path of the
-checkout must not contain spaces; ESP-IDF does not support them.
+[Espressif's QEMU releases](https://github.com/espressif/qemu/releases). That QEMU
+needs a few libraries, and does not start without them:
+
+```sh
+brew install mosquitto libgcrypt pixman sdl2-compat        # macOS
+sudo apt install mosquitto mosquitto-clients libsdl2-2.0-0 \
+    libslirp0 libpixman-1-0 libgcrypt20 libglib2.0-0       # Debian, Ubuntu
+```
+
+On Debian and Ubuntu the package starts a broker of its own on port 1883. Stop it
+with `sudo systemctl stop mosquitto`. The first firmware build downloads ESP-IDF
+and takes several minutes. The path of the checkout must not contain spaces;
+ESP-IDF does not support them.
 
 ```sh
 git clone https://github.com/mislam09/cold-storage-monitor
@@ -119,10 +129,11 @@ mosquitto_pub -t csm/csm-a1b2c3/config/set -m 'high_c=-15 low_c=-25 delay_s=1800
 | Topic | Content |
 | --- | --- |
 | `csm/<device>/reading` | one reading, QoS 1 |
-| `csm/<device>/event` | alert raised or cleared, or clock set, QoS 1 |
+| `csm/<device>/event` | alert raised or cleared, clock set, or limits or interval changed, QoS 1 |
 | `csm/<device>/status` | device state once a minute, retained |
 | `csm/<device>/online` | `1`, or `0` as last will, retained |
 | `csm/<device>/resend` | request of a receiver: `reading 098932b7 8-12 20-20` |
+| `csm/<device>/unreadable` | answer to it, if records are damaged in flash |
 
 ```json
 {"log":"098932b7","seq":31,"boot":3,"up_ms":19071,"ts":1798052872,"sim":true,"temp_c":4.312}
@@ -139,6 +150,10 @@ broker. A reading counts as delivered only after the broker's PUBACK, and it sta
 flash until its space is needed. The alert state is stored in the same flash write as
 the alert message, so a power cut cannot separate them. Readings taken before the
 clock is set are dated afterwards from the time since boot.
+
+The network is started last. If that fails it is tried again, and if it crashes the
+firmware three times in a row, the device measures for ten minutes before the next
+attempt.
 
 [docs/design.md](docs/design.md) explains the flash format, the order of delivery, the
 tasks, and what happens when each queue is full.
@@ -157,7 +172,8 @@ tasks, and what happens when each queue is full.
   client that sends the same request. It starts after the second status message,
   which takes one to two minutes.
 - There is no battery. While the power is off nothing is measured. `report` lists
-  such pauses.
+  such pauses if they are longer than one and a half sampling intervals.
+- A reading that is damaged in flash is lost. `report` names it.
 - If the settings partition is damaged, the device keeps measuring with default
   limits, but Wi-Fi and broker must be entered again.
 - No update over the air. The log partitions do not work with ESP32 flash
@@ -179,7 +195,8 @@ tasks, and what happens when each queue is full.
 QEMU runs the complete firmware image. The `qemu` build differs from the
 production build in two drivers: a simulated DS18B20 and Ethernet instead of
 Wi-Fi. Its readings are marked `"sim":true` in flash and on MQTT. The production
-image is also started in QEMU, without a network.
+image is also started in QEMU, without a network. Since QEMU has no radio, the Wi-Fi
+driver aborts there, which is used to test that measuring goes on after such a crash.
 
 ## Tests
 
@@ -192,8 +209,9 @@ pio run -e qemu -e esp32      # images for the next step
 uv run --project receiver pytest test/qemu -n 4
 ```
 
-`test/qemu/soak.py` goes on for longer: it cuts the power, kills the broker and
-disturbs the sensor at random, then checks numbering and alerts.
+`test/qemu/soak.py` goes on for longer: it cuts the power, kills the broker,
+disturbs the sensor and changes the limits at random, then checks numbering and
+alerts.
 
 The QEMU tests start mosquitto on ports 18510 and up (`CSM_TEST_PORT`). One of
 them runs a time server on UDP port 123. Linux allows that after
@@ -204,12 +222,12 @@ above on every push.
 
 Taken on 2026-12-23 on an Apple M6 Mac (12 cores, 32 GB, other work running).
 
-Production image, `pio run -e esp32 -t size`:
+Production image, `pio run -e esp32`:
 
 | | |
 | --- | --- |
-| Flash | 887,987 bytes, 56 % of the 1.5 MB application partition |
-| RAM, static | 64,040 bytes, including task stacks and log tables |
+| Flash | 889,267 bytes, 57 % of the 1.5 MB application partition |
+| RAM, static | 64,184 bytes, including task stacks and log tables |
 
 `qemu` image, `uv run --project receiver test/qemu/measure.py`:
 
@@ -224,8 +242,8 @@ The stack and heap figures are from a build without Wi-Fi, and the delivery time
 is that of an emulator and a broker on the same machine. They have to be measured
 again on hardware.
 
-The power-cut test covers 622 flash operations, each interrupted in 6 ways (3732
-runs), and about 126,000 further restarts at random moments. No stored reading was
+The power-cut test covers 626 flash operations, each interrupted in 6 ways (3756
+runs), and about 127,000 further restarts at random moments. No stored reading was
 lost and none arrived altered. Every alert was raised and cleared once, except that
 this is not checked in the 30 % of the random runs where the cuts come so fast
 that a whole excursion can go unmeasured.

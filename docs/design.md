@@ -62,12 +62,13 @@ The CRC of a slot also covers the log id, which is not stored in the slot.
   header of the newest sector is damaged. Only if no header is readable at all, the
   device starts a new log with a new id.
 
-The native power-cut test runs a scenario with three excursions and several
-broker outages, and a change of the alert delay, against a flash model. It interrupts every write and erase in six
-ways: not started, partly done at a byte boundary, partly done within a byte,
-random bits, all but the last byte, and completed without a return. After each
-cut the device restarts and the received data is compared with the truth. A second
-test cuts the power again during recovery, with 1500 random seeds.
+The native power-cut test runs a scenario with three alerts, a door opening, a
+shorter alert delay after it and several broker outages against a flash model. It
+interrupts every write and erase in six ways: not started, partly done at a byte
+boundary, partly done within a byte, random bits, all but the last byte, and
+completed without a return. After each cut the device restarts and the received
+data is compared with the truth. A second test cuts the power again during
+recovery, with 1500 random seeds.
 
 The model does not cover cells that were programmed so weakly that they read
 differently from one time to the next.
@@ -104,7 +105,8 @@ again, and the receiver checks for gaps:
    the broker.
 2. If the receiver misses a number in that range in two status messages in a row,
    it publishes `<stream> <log id> <first>-<last> ...`, with up to 8 ranges, to
-   `csm/<device>/resend`. One status is not enough, because it can overtake readings that are still queued.
+   `csm/<device>/resend`. One status is not enough, because it can overtake
+   readings that are still queued.
 3. The device reads these records from flash and publishes them after its backlog.
    The request is not stored. If the connection drops, the next status leads to a
    new request.
@@ -176,9 +178,8 @@ operation, and a short copy of its state for the status message.
 Our own objects, queues and task stacks are static. The sampler does not allocate
 memory itself. ESP-IDF 6.1.1 does: every flash write looks up the running
 partition and allocates and frees 20 bytes for that. If this allocation fails,
-the write still goes ahead. The sampler
-task holds one heap block, its registration with the watchdog. The QEMU test checks
-that there are no more.
+the write still goes ahead. The sampler task holds exactly one heap block, its
+registration with the watchdog. The QEMU test checks that there are no more.
 
 ## Full queues
 
