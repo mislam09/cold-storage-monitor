@@ -67,7 +67,8 @@ again at 1 are not mistaken for duplicates.
 
 - At most 8 messages are in flight. The backlog may use 6 of these places, so
   events and the newest reading do not wait behind it.
-- Order: events, newest reading, then the backlog from the oldest reading up.
+- Order: events, newest reading, the backlog from the oldest reading up, then
+  records that a receiver asked for again.
   Readings can arrive out of order. The number and the time in them are
   authoritative.
 - A session without an acknowledgement for 20 s is dropped. This finds a broker
@@ -76,9 +77,26 @@ again at 1 are not mistaken for duplicates.
   is reset by an acknowledgement, not by a connection. A broker that accepts
   connections and then fails does not get a stream of retries.
 
-After the PUBACK the broker is responsible. `receiver/mosquitto.conf` makes it save
-its state after every change. The receiver uses a persistent session and
-acknowledges a reading after SQLite has committed it.
+### When the broker loses something
+
+A PUBACK does not prove that the broker keeps the message. Mosquitto acknowledges
+before it writes to disk, and with its default settings it forgets everything on a
+restart. The device therefore keeps delivered records until their sector is needed
+again, and the receiver checks for gaps:
+
+1. The status message contains the oldest number still in flash, the next number,
+   and `undelivered_from`. Everything below the last one has been acknowledged by
+   the broker.
+2. If the receiver misses a number in that range in two status messages in a row,
+   it publishes `<stream> <log id> <first> <last>` to `csm/<device>/resend`. One
+   status is not enough, because it can overtake readings that are still queued.
+3. The device reads these records from flash and publishes them after its backlog.
+   The request is not stored. If the connection drops, the next status leads to a
+   new request.
+
+The receiver acknowledges a reading to the broker after SQLite has committed it,
+and uses a persistent session. A receiver that is new to a device gets everything
+the device still holds in the same way.
 
 ## Time
 
@@ -134,3 +152,4 @@ the write still goes ahead. The QEMU test checks that the sampler keeps no block
 | MQTT events to comms | 16 | The client waits 100 ms, then the event is dropped and counted. A lost acknowledgement leads to a timeout and a resend. |
 | commands to the sampler | 4 | A new configuration is refused with "sampler busy". A clock update is dropped; the next one comes within the hour. |
 | remote configuration | 1 | The newest message replaces a waiting one. |
+| resend requests | 2 | The request is dropped. The receiver repeats it after the next status. |

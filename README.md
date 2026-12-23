@@ -23,7 +23,8 @@ tests and from Espressif's QEMU. See [what was tested where](#what-was-tested-wh
 - Recognises a missing, shorted, stuck or implausible sensor. A sensor fault is
   its own alert and is never reported as a temperature.
 - Sends stored readings after a reconnect, without holding up new readings and
-  alerts.
+  alerts. If the broker loses readings that it had accepted, the receiver asks the
+  device for them again.
 - Is configured over MQTT or the serial console, without reflashing.
 
 This is what the receiver shows after a run in QEMU in which the broker was away
@@ -120,6 +121,7 @@ mosquitto_pub -t csm/csm-a1b2c3/config/set -m 'high_c=-15 low_c=-25 delay_s=1800
 | `csm/<device>/event` | alert raised or cleared, or clock set, QoS 1 |
 | `csm/<device>/status` | device state once a minute, retained |
 | `csm/<device>/online` | `1`, or `0` as last will, retained |
+| `csm/<device>/resend` | request of a receiver: `reading 098932b7 8 12` |
 
 ```json
 {"log":"098932b7","seq":31,"boot":3,"up_ms":19071,"ts":1798052872,"sim":true,"temp_c":4.312}
@@ -131,12 +133,14 @@ arrives twice. A receiver must drop duplicates by device, `log` and `seq`, as
 
 ## How it works
 
-One task samples and writes to flash; another one reads from flash and talks to
-the broker. A reading is released only after the broker's PUBACK. The alert state
-is stored in the same flash write as the alert message, so a power cut cannot
-separate them. Readings taken before the clock is set are dated afterwards from
-the time since boot. [docs/design.md](docs/design.md) explains the flash format,
-the order of delivery, the tasks, and what happens when each queue is full.
+One task samples and writes to flash. Another one reads from flash and talks to the
+broker. A reading counts as delivered only after the broker's PUBACK, and it stays in
+flash until its space is needed. The alert state is stored in the same flash write as
+the alert message, so a power cut cannot separate them. Readings taken before the
+clock is set are dated afterwards from the time since boot.
+
+[docs/design.md](docs/design.md) explains the flash format, the order of delivery, the
+tasks, and what happens when each queue is full.
 
 ## Limits
 
@@ -146,13 +150,11 @@ the order of delivery, the tasks, and what happens when each queue is full.
 - MQTT runs without TLS. Keep the broker on a trusted network. Wi-Fi and broker
   passwords are stored unencrypted in flash.
 - One DS18B20 per device, with its own supply wire.
-- After the PUBACK the broker is responsible for the reading. A default mosquitto
-  forgets queued readings when it restarts. Use the settings in
-  [receiver/mosquitto.conf](receiver/mosquitto.conf), and start the receiver once
-  before the devices, so that the broker knows it. Readings that are lost anyway
-  show up as missing numbers in `report`.
-- If the buffer is full, the oldest readings are overwritten. The receiver reports
-  which ones.
+- If the buffer is full, the oldest readings are overwritten, whether they were
+  delivered or not. The receiver reports which ones it misses.
+- Recovery of readings that the broker lost needs `csm-receiver collect`, or another
+  client that sends the same request. It starts after the second status message,
+  which takes one to two minutes.
 - There is no battery. While the power is off nothing is measured. `report` lists
   such pauses.
 - If the settings partition is damaged, the device keeps measuring with default
@@ -166,7 +168,7 @@ the order of delivery, the tasks, and what happens when each queue is full.
 | --- | --- | --- | --- |
 | Alert rules, validation, configuration | yes | yes | no |
 | Flash log | yes, power cut at every write and erase | yes, emulator killed and restarted | no |
-| Delivery, reconnects, broker that stops answering | yes, simulated broker | yes, mosquitto | no |
+| Delivery, reconnects, broker that stops answering or loses its data | yes, simulated broker | yes, mosquitto | no |
 | FreeRTOS tasks, watchdog, NVS, MQTT client | no | yes | no |
 | 1-Wire driver | no | yes, against a simulated sensor on the emulated UART | no |
 | 1-Wire signal timing on a real cable | no | no | no |
@@ -205,17 +207,17 @@ Production image, `pio run -e esp32 -t size`:
 
 | | |
 | --- | --- |
-| Flash | 885,991 bytes, 56 % of the 1.5 MB application partition |
-| RAM, static | 63,616 bytes, including task stacks and log tables |
+| Flash | 887,455 bytes, 56 % of the 1.5 MB application partition |
+| RAM, static | 63,816 bytes, including task stacks and log tables |
 
 `qemu` image, `uv run --project receiver test/qemu/measure.py`:
 
 | | |
 | --- | --- |
 | Reading buffer | 32,385 readings: 540 hours at one per minute, 9 hours at one per second |
-| Smallest free stack | sampler 2552 of 4096 bytes, comms 3368 of 5120, console 2564 of 6144, mqtt 4884 of 6144 |
-| Heap | 236,304 bytes free, 229,724 at the lowest |
-| Backlog | 33 readings delivered in 1.9 s |
+| Smallest free stack | sampler 2440 of 4096 bytes, comms 3368 of 5120, console 2564 of 6144, mqtt 4844 of 6144 |
+| Heap | 236,092 bytes free, 227,912 at the lowest |
+| Backlog | 34 readings delivered in 2.6 s |
 
 The stack and heap figures are from a build without Wi-Fi, and the delivery time
 is that of an emulator and a broker on the same machine. They have to be measured
