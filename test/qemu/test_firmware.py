@@ -71,10 +71,15 @@ def test_broker_that_stops_answering(bench):
     bench.broker.start()
     bench.receiver.start()
     bench.received(3)
+    before = bench.device.status()
     bench.broker.freeze()
     # TCP stays connected. Only the missing acknowledgement shows the fault.
     wait_until(lambda: bench.device.status()["uplink"]["ack_timeouts"] >= 1, "an ack timeout", 45)
+    after = bench.device.status()
     bench.broker.thaw()
+    # Sampling kept its pace of one per second while communication was stuck.
+    taken = after["readings"]["next_seq"] - before["readings"]["next_seq"]
+    assert taken >= 0.9 * (after["up_ms"] - before["up_ms"]) / 1000 - 1
     status = bench.drained()
     assert status["uplink"]["sessions"] >= 2
     assert_complete(bench, status)
