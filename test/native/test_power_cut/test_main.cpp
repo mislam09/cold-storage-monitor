@@ -11,6 +11,11 @@
 #include "coldcore/monitor.hpp"
 #include "world.hpp"
 
+// Every power cut is an exception. On Linux this check then searches its shadow
+// stack after each of the 130,000 exceptions, which takes minutes. The other
+// native tests run with it.
+extern "C" const char* __asan_default_options() { return "detect_stack_use_after_return=0"; }
+
 using namespace csm;
 using namespace csm::test;
 
@@ -155,8 +160,11 @@ void test_repeated_cuts() {
         std::minstd_rand random(seed);
         const uint32_t spread = 2 + seed % 60;
         const Outcome outcome = run(world, [&](PowerSupply& power) {
-            power.cut_at(power.operations() + 1 + random() % spread,
-                         static_cast<PowerSupply::Tear>(random() % PowerSupply::kTears));
+            const auto tear = static_cast<PowerSupply::Tear>(random() % PowerSupply::kTears);
+            power.cut_at(power.operations() + 1 + random() % spread, tear);
+            if (world.boots > 20000) {
+                TEST_FAIL_MESSAGE("no progress: the device restarts for ever");
+            }
         });
         char where[32];
         std::snprintf(where, sizeof where, "seed %u", static_cast<unsigned>(seed));
