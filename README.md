@@ -59,9 +59,9 @@ cd cold-storage-monitor
 pio run -e qemu
 export CSM_QEMU=/path/to/qemu/bin/qemu-system-xtensa
 
-mosquitto -p 1883                                             # terminal 1
-uv run --project receiver csm-receiver collect                # terminal 2
-uv run --project receiver test/qemu/run.py                    # terminal 3
+mosquitto -c receiver/mosquitto.conf              # terminal 1
+uv run --project receiver csm-receiver collect    # terminal 2
+uv run --project receiver test/qemu/run.py        # terminal 3
 ```
 
 In terminal 3, type into the firmware's console:
@@ -146,8 +146,11 @@ the order of delivery, the tasks, and what happens when each queue is full.
 - MQTT runs without TLS. Keep the broker on a trusted network. Wi-Fi and broker
   passwords are stored unencrypted in flash.
 - One DS18B20 per device, with its own supply wire.
-- After the PUBACK the broker is responsible for the reading. If the broker loses
-  its data, the readings are gone, and the receiver reports the missing numbers.
+- After the PUBACK the broker is responsible for the reading. A default mosquitto
+  forgets queued readings when it restarts. Use the settings in
+  [receiver/mosquitto.conf](receiver/mosquitto.conf), and start the receiver once
+  before the devices, so that the broker knows it. Readings that are lost anyway
+  show up as missing numbers in `report`.
 - If the buffer is full, the oldest readings are overwritten. The receiver reports
   which ones.
 - There is no battery. While the power is off nothing is measured. `report` lists
@@ -218,7 +221,7 @@ again on hardware.
 The power-cut test covers 622 flash operations, each interrupted in 6 ways (3732
 runs), and about 126,000 further restarts at random moments. No stored reading was
 lost and none arrived altered. Every alert was raised and cleared once, except that
-this is not checked in the third of the random runs where the cuts come so fast
+this is not checked in the 30 % of the random runs where the cuts come so fast
 that a whole excursion can go unmeasured.
 
 ## Licence

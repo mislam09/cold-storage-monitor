@@ -76,8 +76,9 @@ again at 1 are not mistaken for duplicates.
   is reset by an acknowledgement, not by a connection. A broker that accepts
   connections and then fails does not get a stream of retries.
 
-After the PUBACK the broker is responsible. Use a persistent broker, and let the
-receiver connect once before the devices do, so that its session exists.
+After the PUBACK the broker is responsible. `receiver/mosquitto.conf` makes it save
+its state after every change. The receiver uses a persistent session and
+acknowledges a reading after SQLite has committed it.
 
 ## Time
 
