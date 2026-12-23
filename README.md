@@ -109,6 +109,10 @@ pio device monitor
 
 and `wifi <ssid> <password>`, `broker mqtt://<host>`, `restart` on the console.
 
+The broker settings in `receiver/mosquitto.conf` accept connections from the same
+machine only. The comments in the file say what to change for a real device. The
+receiver can also run on another machine: `csm-receiver collect --broker <host>`.
+
 ## Configuration
 
 Use `set` on the console, or publish the same text to `csm/<device>/config/set`.
