@@ -18,19 +18,18 @@ using Fault = csm::sim::Ds18b20Model::Fault;
 class SimulatedBus final : public csm::OneWireBus {
 public:
     SimulatedBus() {
+        model_.set_ripple(63);  // one LSB
         nvs_handle_t nvs;
         if (nvs_open("sim", NVS_READONLY, &nvs) != ESP_OK) return;
-        nvs_get_i32(nvs, "temp", &target_);
+        csm::MilliC target = 4000;
+        nvs_get_i32(nvs, "temp", &target);
         nvs_close(nvs);
+        model_.set_temperature(target);
     }
 
     Reset reset() override {
         while (hang_) vTaskDelay(portMAX_DELAY);
         std::lock_guard guard(lock_);
-        // One LSB of ripple, as a real sensor shows. A constant value would
-        // trip the stuck-sensor check.
-        ripple_ = !ripple_;
-        model_.set_temperature(target_ + (ripple_ ? 63 : 0));
         return model_.reset();
     }
     bool write(const uint8_t* data, size_t len) override {
@@ -45,7 +44,7 @@ public:
     // Saved, because a compartment does not cool down when the device restarts.
     void set_temperature(csm::MilliC temp) {
         std::lock_guard guard(lock_);
-        target_ = temp;
+        model_.set_temperature(temp);
         nvs_handle_t nvs;
         if (nvs_open("sim", NVS_READWRITE, &nvs) != ESP_OK) return;
         nvs_set_i32(nvs, "temp", temp);
@@ -65,8 +64,6 @@ public:
 private:
     RtosLock lock_;
     csm::sim::Ds18b20Model model_;
-    csm::MilliC target_ = 4000;
-    bool ripple_ = false;
     volatile bool hang_ = false;
 };
 

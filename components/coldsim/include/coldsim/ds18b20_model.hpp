@@ -25,6 +25,9 @@ public:
     Ds18b20Model() { power_on(); }
 
     void set_temperature(MilliC temp) { ambient_ = temp; }
+    // Every other conversion reads higher by this much. A real sensor never shows
+    // the same value for hours; one that does counts as stuck.
+    void set_ripple(MilliC ripple) { ripple_ = ripple; }
     void set_fault(Fault fault) { fault_ = fault; }
     // The next `reads` scratchpad reads have one flipped bit.
     void corrupt_next_reads(int reads) { corrupt_reads_ = reads; }
@@ -41,6 +44,8 @@ private:
 
     std::array<uint8_t, 9> scratchpad_{};
     MilliC ambient_ = 4000;
+    MilliC ripple_ = 0;
+    bool ripple_up_ = false;
     Fault fault_ = Fault::kNone;
     int corrupt_reads_ = 0;
     int lost_conversions_ = 0;

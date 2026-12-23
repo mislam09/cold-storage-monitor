@@ -152,6 +152,20 @@ void test_frozen_sensor() {
     ASSERT_STATUS(SensorStatus::kOk, v.at(60, measure(model).temp));
 }
 
+void test_healthy_simulated_sensor_is_never_stuck() {
+    sim::Ds18b20Model model;
+    Validator v;
+    v.config.stuck_after_s = 120;
+    model.set_ripple(63);
+    for (int i = 0; i < 20; ++i) ASSERT_STATUS(SensorStatus::kOk, v.at(60, measure(model).temp));
+    model.set_fault(Fault::kFrozen);
+    for (int i = 0; i < 3; ++i) v.at(60, measure(model).temp);
+    ASSERT_STATUS(SensorStatus::kStuck, v.at(60, measure(model).temp));
+    model.set_fault(Fault::kNone);
+    for (int i = 0; i < 2; ++i) v.at(60, measure(model).temp);
+    for (int i = 0; i < 20; ++i) ASSERT_STATUS(SensorStatus::kOk, v.at(60, measure(model).temp));
+}
+
 void test_stuck_check_can_be_disabled() {
     Validator v;
     v.config.stuck_after_s = 0;
@@ -176,6 +190,7 @@ int main() {
     RUN_TEST(test_real_step_is_accepted_after_three_samples);
     RUN_TEST(test_rate_uses_elapsed_time);
     RUN_TEST(test_frozen_sensor);
+    RUN_TEST(test_healthy_simulated_sensor_is_never_stuck);
     RUN_TEST(test_stuck_check_can_be_disabled);
     return UNITY_END();
 }

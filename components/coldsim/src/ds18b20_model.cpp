@@ -33,7 +33,8 @@ bool Ds18b20Model::write(const uint8_t* data, size_t len) {
             if (lost_conversions_ > 0) {
                 --lost_conversions_;
             } else if (fault_ != Fault::kFrozen) {
-                store(static_cast<int16_t>(ambient_ * 2 / 125));
+                ripple_up_ = !ripple_up_;
+                store(static_cast<int16_t>((ambient_ + (ripple_up_ ? ripple_ : 0)) * 2 / 125));
             }
         } else if (data[i] == 0xBE) {
             reading_ = true;
