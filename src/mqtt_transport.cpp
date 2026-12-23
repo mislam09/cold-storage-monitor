@@ -21,6 +21,7 @@ void MqttTransport::init(Settings& settings, const char* device_id, bool simulat
 
     std::snprintf(topic_reading_, kTopicMax, "csm/%s/reading", device_id);
     std::snprintf(topic_event_, kTopicMax, "csm/%s/event", device_id);
+    std::snprintf(topic_unreadable_, kTopicMax, "csm/%s/unreadable", device_id);
     std::snprintf(topic_status_, kTopicMax, "csm/%s/status", device_id);
     std::snprintf(topic_online_, kTopicMax, "csm/%s/online", device_id);
     std::snprintf(topic_config_set_, kTopicMax, "csm/%s/config/set", device_id);
@@ -75,6 +76,10 @@ void MqttTransport::close() {
 int MqttTransport::publish(csm::Stream stream, const char* payload, size_t len) {
     const char* topic = stream == csm::Stream::kEvent ? topic_event_ : topic_reading_;
     return esp_mqtt_client_publish(client_, topic, payload, static_cast<int>(len), 1, 0);
+}
+
+void MqttTransport::publish_unreadable(const char* payload, size_t len) {
+    esp_mqtt_client_publish(client_, topic_unreadable_, payload, static_cast<int>(len), 0, 0);
 }
 
 void MqttTransport::publish_status(const char* payload, size_t len) {

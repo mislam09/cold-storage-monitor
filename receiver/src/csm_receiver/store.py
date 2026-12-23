@@ -12,7 +12,7 @@ import sqlite3
 import time
 from collections import defaultdict, deque
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import pairwise
 from pathlib import Path
 
@@ -56,6 +56,24 @@ CREATE TABLE IF NOT EXISTS log_state (
     PRIMARY KEY (device, stream, log)
 ) WITHOUT ROWID;
 
+-- Numbers that the device has given to readings or events it can no longer read.
+CREATE TABLE IF NOT EXISTS unreadable (
+    device TEXT NOT NULL,
+    stream TEXT NOT NULL,
+    log TEXT NOT NULL,
+    first INTEGER NOT NULL,
+    last INTEGER NOT NULL,
+    PRIMARY KEY (device, stream, log, first, last)
+) WITHOUT ROWID;
+
+-- The log that a device writes now. It has given up all earlier ones.
+CREATE TABLE IF NOT EXISTS current_log (
+    device TEXT NOT NULL,
+    stream TEXT NOT NULL,
+    log TEXT NOT NULL,
+    PRIMARY KEY (device, stream)
+) WITHOUT ROWID;
+
 -- Version 0.9.0 dated the records here.
 DROP VIEW IF EXISTS dated_record;
 DROP VIEW IF EXISTS boot_clock;
@@ -70,7 +88,7 @@ class InvalidRecord(ValueError):
 class Gap:
     first: int
     last: int
-    reason: str  # "overwritten", "waiting" or "unreceived"
+    reason: str  # "overwritten", "waiting", "unreceived", "unreadable" or "abandoned"
 
     @property
     def count(self) -> int:
@@ -223,7 +241,22 @@ class Store:
                 " next_seq = excluded.next_seq, undelivered_from = excluded.undelivered_from",
                 rows,
             )
+            self._db.executemany(
+                "INSERT OR REPLACE INTO current_log VALUES (?, ?, ?)", [r[:3] for r in rows]
+            )
         return [(stream, log) for _, stream, log, *_ in rows]
+
+    def mark_unreadable(self, device: str, payload: bytes) -> None:
+        """Remembers the answer of a device that cannot send some records again."""
+        body = _parse(payload)
+        if body.get("stream") not in ("reading", "event"):
+            raise InvalidRecord("stream is neither reading nor event")
+        first, last = _integer(body, "first"), _integer(body, "last")
+        with self._db:
+            self._db.execute(
+                "INSERT OR IGNORE INTO unreadable VALUES (?, ?, ?, ?, ?)",
+                (device, body["stream"], _log_id(body), first, last),
+            )
 
     def report(self) -> list[LogReport]:
         out = []
@@ -335,8 +368,23 @@ class Store:
             missing.insert(0, (oldest, first - 1))
             if last:
                 missing.append((last + 1, following - 1))
+        unreadable = self._db.execute(
+            "SELECT first, last FROM unreadable WHERE device = ? AND stream = ? AND log = ?"
+            " ORDER BY first",
+            key,
+        ).fetchall()
+        current = self._db.execute(
+            "SELECT log FROM current_log WHERE device = ? AND stream = ?", key[:2]
+        ).fetchone()
+        abandoned = current is not None and current[0] != key[2]
         for lower, upper in missing:
-            yield from _classify(lower, upper, oldest, undelivered_from)
+            for gap in _classify(lower, upper, oldest, undelivered_from):
+                if gap.reason == "overwritten":
+                    yield gap
+                elif abandoned:
+                    yield replace(gap, reason="abandoned")
+                else:
+                    yield from _split(gap, unreadable)
 
     def events(self, *types: str) -> Iterator[tuple[str, int | None, dict]]:
         """All events of these types, each with its corrected time if that is known."""
@@ -424,6 +472,21 @@ def _check_content(stream: str, body: dict) -> None:
         for name in ("raised", "cleared"):
             if not isinstance(body.get(name), list):
                 raise InvalidRecord(f"{name} is not a list")
+
+
+def _split(gap: Gap, unreadable: list[tuple[int, int]]) -> Iterator[Gap]:
+    """Separates what the device can no longer read from the rest of a gap."""
+    first = gap.first
+    for lower, upper in unreadable:
+        lower, upper = max(lower, first), min(upper, gap.last)
+        if lower > upper:
+            continue
+        if first < lower:
+            yield Gap(first, lower - 1, gap.reason)
+        yield Gap(lower, upper, "unreadable")
+        first = upper + 1
+    if first <= gap.last:
+        yield Gap(first, gap.last, gap.reason)
 
 
 def _classify(

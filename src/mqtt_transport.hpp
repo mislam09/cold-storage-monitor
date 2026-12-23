@@ -36,6 +36,7 @@ public:
     bool open() override;
     void close() override;
     int publish(csm::Stream stream, const char* payload, size_t len) override;
+    void publish_unreadable(const char* payload, size_t len) override;
 
     // Retained. Not tracked: the next status replaces it.
     void publish_status(const char* payload, size_t len);
@@ -85,6 +86,7 @@ private:
 
     char topic_reading_[kTopicMax];
     char topic_event_[kTopicMax];
+    char topic_unreadable_[kTopicMax];
     char topic_status_[kTopicMax];
     char topic_online_[kTopicMax];
     char topic_config_set_[kTopicMax];

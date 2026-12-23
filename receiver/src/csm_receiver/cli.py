@@ -62,6 +62,8 @@ EXPLANATION = {
     "overwritten": "lost, the device buffer was full",
     "waiting": "still stored on the device",
     "unreceived": "not received, collect asks the device to send them again",
+    "unreadable": "lost, damaged in the flash of the device",
+    "abandoned": "lost, the device has started a new log since",
 }
 
 

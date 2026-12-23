@@ -65,12 +65,15 @@ public:
         return last_token_;
     }
 
+    void publish_unreadable(const char* payload, size_t len) override { unreadable.emplace_back(payload, len); }
+
     bool reachable = true;
     bool refuse_publish = false;
     int opens = 0;
     int closes = 0;
     std::deque<int> acks;  // acknowledgements on their way back
     std::deque<std::pair<Stream, std::string>> sent;
+    std::deque<std::string> unreadable;
 
 private:
     Broker& broker_;

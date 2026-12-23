@@ -88,3 +88,21 @@ def test_readings_lost_at_the_end_are_requested(collector):
     for _ in range(2):
         status(collector, following=5, undelivered_from=5)
     assert [p[1] for p in collector.client.published] == ["reading aa 2-4"]
+
+
+def test_an_unanswered_request_does_not_hold_up_the_others(collector):
+    receive(collector, *range(1, 30, 2))
+    for _ in range(4):
+        status(collector, following=30, undelivered_from=30)
+    asked = [p[1].removeprefix("reading aa ").split() for p in collector.client.published]
+    assert [len(ranges) for ranges in asked] == [8, 8, 8]
+    assert {r for ranges in asked[:2] for r in ranges} == {f"{n}-{n}" for n in range(2, 30, 2)}
+
+
+def test_does_not_ask_again_for_what_the_device_cannot_read(collector):
+    receive(collector, 1, 9)
+    answer = {"stream": "reading", "log": "aa", "first": 2, "last": 4}
+    collector._handle(f"csm/{DEVICE}/unreadable", json.dumps(answer).encode())
+    for _ in range(2):
+        status(collector, following=10, undelivered_from=10)
+    assert [p[1] for p in collector.client.published] == ["reading aa 5-8"]

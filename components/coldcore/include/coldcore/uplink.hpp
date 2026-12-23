@@ -41,6 +41,9 @@ public:
     // QoS 1. Returns a positive token that the acknowledgement will carry, or
     // -1 if the message was not accepted.
     virtual int publish(Stream stream, const char* payload, size_t len) = 0;
+    // QoS 0. Answers a request for records that the log can no longer read. If
+    // the answer is lost, the receiver asks again.
+    virtual void publish_unreadable(const char* payload, size_t len) = 0;
 };
 
 // Delivers both logs at least once. A record is marked as delivered only after
@@ -73,7 +76,7 @@ public:
     void on_connected(uint64_t now_ms);
     void on_closed(uint64_t now_ms);
     void on_ack(int token);
-    // Sends the requested records again as far as the log still holds them. A
+    // Sends the requested records again and names those that cannot be read. A
     // new request for the same stream replaces the old one. A request ends with
     // the session; the receiver repeats it if something is still missing.
     void resend(const ResendRequest& request);
@@ -99,6 +102,8 @@ private:
     void fill_window(uint64_t now_ms);
     bool send_event(uint64_t now_ms);
     bool send_requested(uint64_t now_ms);
+    bool send_requested(Stream stream, ResendRequest::Ranges& ranges, uint64_t now_ms);
+    void report_unreadable(Stream stream, const SeqRange& range);
     bool send_event(uint32_t seq, const EventBytes& bytes, uint64_t now_ms);
     bool send_reading(uint32_t seq, const ReadingBytes& bytes, uint64_t now_ms);
     bool send(Stream stream, uint32_t seq, size_t len, uint64_t now_ms);

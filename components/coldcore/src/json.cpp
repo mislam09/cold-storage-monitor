@@ -177,4 +177,11 @@ size_t encode_event(uint32_t log_id, uint32_t seq, const Event& e, char* out, si
     return json.length();
 }
 
+size_t encode_unreadable(const char* stream, uint32_t log_id, uint32_t first, uint32_t last, char* out,
+                         size_t size) {
+    JsonWriter json(out, size);
+    json.begin().text("stream", stream).hex("log", log_id).number("first", first).number("last", last).end();
+    return json.length();
+}
+
 }  // namespace csm

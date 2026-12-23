@@ -220,6 +220,8 @@ void test_resend_requests_are_limited_to_what_exists() {
     r.d->pump(r.now_ms);
     const size_t before = r.d->transport.sent.size();
     r.d->uplink.resend({Stream::kReading, r.d->readings.log_id() + 1, {{{1, 6}}}});
+    r.tick();
+    TEST_ASSERT_EQUAL(before, r.d->transport.sent.size());
     r.d->uplink.resend({Stream::kReading, r.d->readings.log_id(), {{{5, 2}}}});
     r.d->uplink.resend({Stream::kEvent, r.d->events.log_id(), {{{2, 6}}}});
     r.tick();
@@ -227,6 +229,29 @@ void test_resend_requests_are_limited_to_what_exists() {
     r.d->uplink.resend({Stream::kReading, r.d->readings.log_id(), {{{0, UINT32_MAX}}}});
     r.d->pump(r.now_ms);
     TEST_ASSERT_EQUAL(before + 6, r.d->transport.sent.size());
+}
+
+// A receiver that gets no answer would ask for these records for ever.
+void test_requested_records_that_cannot_be_read_are_named() {
+    Rig r;
+    for (int i = 0; i < 9; ++i) r.sample();
+    r.d->pump(r.now_ms);
+    for (const uint32_t slot : {1, 4, 5, 9}) r.world.reading_flash.cells()[slot * 32 + 9] ^= 1;
+    const size_t before = r.d->transport.sent.size();
+    r.d->uplink.resend({Stream::kReading, r.d->readings.log_id(), {{{1, 6}, {8, 9}}}});
+    r.d->pump(r.now_ms);
+    TEST_ASSERT_EQUAL(before + 4, r.d->transport.sent.size());  // 2, 3, 6 and 8
+    char expected[96];
+    const auto& reports = r.d->transport.unreadable;
+    TEST_ASSERT_EQUAL(3, reports.size());
+    const struct {
+        unsigned first, last;
+    } ranges[] = {{1, 1}, {4, 5}, {9, 9}};
+    for (size_t i = 0; i < 3; ++i) {
+        std::snprintf(expected, sizeof expected, "{\"stream\":\"reading\",\"log\":\"%08x\",\"first\":%u,\"last\":%u}",
+                      static_cast<unsigned>(r.d->readings.log_id()), ranges[i].first, ranges[i].last);
+        TEST_ASSERT_EQUAL_STRING(expected, reports[i].c_str());
+    }
 }
 
 void test_resend_waits_for_the_backlog_and_ends_with_the_session() {
@@ -324,6 +349,7 @@ int main() {
     RUN_TEST(test_overwritten_while_in_flight);
     RUN_TEST(test_records_lost_by_the_broker_are_sent_again);
     RUN_TEST(test_resend_requests_are_limited_to_what_exists);
+    RUN_TEST(test_requested_records_that_cannot_be_read_are_named);
     RUN_TEST(test_resend_waits_for_the_backlog_and_ends_with_the_session);
     RUN_TEST(test_resend_text);
     RUN_TEST(test_largest_messages_fit);

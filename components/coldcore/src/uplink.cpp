@@ -167,25 +167,43 @@ bool Uplink::send_event(uint32_t seq, const EventBytes& bytes, uint64_t now_ms) 
     return send(Stream::kEvent, seq, len, now_ms);
 }
 
-// Records that are in flight or no longer readable are skipped.
 bool Uplink::send_requested(uint64_t now_ms) {
-    for (SeqRange& range : requested_events_) {
+    return send_requested(Stream::kEvent, requested_events_, now_ms) ||
+           send_requested(Stream::kReading, requested_readings_, now_ms);
+}
+
+bool Uplink::send_requested(Stream stream, ResendRequest::Ranges& ranges, uint64_t now_ms) {
+    for (SeqRange& range : ranges) {
+        SeqRange unreadable;
+        const auto report = [&] {
+            if (unreadable.first <= unreadable.last) report_unreadable(stream, unreadable);
+            unreadable = {};
+        };
         while (range.first <= range.last) {
             const uint32_t seq = range.first++;
-            EventBytes bytes;
-            if (is_in_flight(Stream::kEvent, seq) || !events_.read(seq, bytes.data())) continue;
-            return send_event(seq, bytes, now_ms);
+            EventBytes event;
+            ReadingBytes reading;
+            if (stream == Stream::kEvent ? events_.read(seq, event.data())
+                                         : readings_.read(seq, reading.data())) {
+                report();
+                if (is_in_flight(stream, seq)) continue;
+                return stream == Stream::kEvent ? send_event(seq, event, now_ms)
+                                                : send_reading(seq, reading, now_ms);
+            }
+            if (unreadable.first > unreadable.last) unreadable.first = seq;
+            unreadable.last = seq;
         }
-    }
-    for (SeqRange& range : requested_readings_) {
-        while (range.first <= range.last) {
-            const uint32_t seq = range.first++;
-            ReadingBytes bytes;
-            if (is_in_flight(Stream::kReading, seq) || !readings_.read(seq, bytes.data())) continue;
-            return send_reading(seq, bytes, now_ms);
-        }
+        report();
     }
     return false;
+}
+
+void Uplink::report_unreadable(Stream stream, const SeqRange& range) {
+    const bool event = stream == Stream::kEvent;
+    const size_t len =
+        encode_unreadable(event ? "event" : "reading", (event ? events_ : readings_).log_id(), range.first,
+                          range.last, message_.data(), message_.size());
+    transport_.publish_unreadable(message_.data(), len);
 }
 
 bool Uplink::send_reading(uint32_t seq, const ReadingBytes& bytes, uint64_t now_ms) {

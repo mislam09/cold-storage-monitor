@@ -86,6 +86,37 @@ def test_gap_reasons(store):
     )
 
 
+def unreadable(first, last, stream="reading"):
+    return json.dumps({"stream": stream, "log": "aa", "first": first, "last": last}).encode()
+
+
+def test_records_that_the_device_cannot_read_are_lost(store):
+    for seq in (1, 9):
+        store.add(DEVICE, "reading", reading(seq))
+    store.update_status(DEVICE, status(oldest=3, following=12, undelivered_from=12))
+    store.mark_unreadable(DEVICE, unreadable(6, 7))
+    store.mark_unreadable(DEVICE, unreadable(11, 11))
+    store.mark_unreadable(DEVICE, unreadable(4, 5, stream="event"))
+    assert only_log(store).gaps == (
+        Gap(2, 2, "overwritten"),
+        Gap(3, 5, "unreceived"),
+        Gap(6, 7, "unreadable"),
+        Gap(8, 8, "unreceived"),
+        Gap(10, 10, "unreceived"),
+        Gap(11, 11, "unreadable"),
+    )
+
+
+def test_gaps_in_a_log_that_was_given_up_are_final(store):
+    store.update_status(DEVICE, status(oldest=1, following=5, undelivered_from=3))
+    assert [g.reason for g in only_log(store).gaps] == ["unreceived", "waiting"]
+    store.update_status(DEVICE, status(oldest=1, following=1, undelivered_from=1, log="bb"))
+    assert only_log(store).gaps == (Gap(1, 2, "abandoned"), Gap(3, 4, "abandoned"))
+    # One that was still in the broker.
+    store.add(DEVICE, "reading", reading(3))
+    assert only_log(store).gaps == (Gap(1, 2, "abandoned"), Gap(4, 4, "abandoned"))
+
+
 def test_records_before_the_first_received_one_are_missing(store):
     store.update_status(DEVICE, status(oldest=3, following=9, undelivered_from=7))
     assert only_log(store).received == 0
@@ -220,6 +251,8 @@ def test_messages_that_are_no_records_are_refused(store, payload):
         store.add(DEVICE, "reading", payload)
     with pytest.raises(InvalidRecord):
         store.update_status(DEVICE, payload)
+    with pytest.raises(InvalidRecord):
+        store.mark_unreadable(DEVICE, payload)
     assert store.report() == []
 
 

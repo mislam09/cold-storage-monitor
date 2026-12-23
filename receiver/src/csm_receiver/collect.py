@@ -10,7 +10,12 @@ from .store import Gap, InvalidRecord, Store
 
 log = logging.getLogger("csm-receiver")
 
-TOPICS = [("csm/+/reading", 1), ("csm/+/event", 1), ("csm/+/status", 0)]
+TOPICS = [
+    ("csm/+/reading", 1),
+    ("csm/+/event", 1),
+    ("csm/+/status", 0),
+    ("csm/+/unreadable", 0),
+]
 MAX_RANGES = 8  # that the firmware accepts in one request
 
 
@@ -24,6 +29,7 @@ class Collector:
     def __init__(self, store: Store, client_id: str) -> None:
         self._store = store
         self._gaps_before: dict[tuple[str, str, str], list[Gap]] = {}
+        self._asked_up_to: dict[tuple[str, str, str], int] = {}
         self.client = mqtt.Client(
             mqtt.CallbackAPIVersion.VERSION2,
             client_id=client_id,
@@ -60,6 +66,9 @@ class Collector:
                 for stream_name, record_log in self._store.update_status(device, payload):
                     self._recover(device, stream_name, record_log)
                 return
+            if stream == "unreadable":
+                self._store.mark_unreadable(device, payload)
+                return
             result = self._store.add(device, stream, payload)
         except InvalidRecord as error:
             # It would arrive again unchanged, so it is dropped here.
@@ -83,6 +92,10 @@ class Collector:
         known = [g for g in gaps if any(b.first <= g.first <= b.last for b in before)]
         if not {g.first for g in known} & {b.first for b in before}:
             return
+        # Every gap gets its turn, even if the device leaves some requests unanswered.
+        asked = self._asked_up_to.get(key, 0)
+        known.sort(key=lambda g: (g.first <= asked, g.first))
+        self._asked_up_to[key] = known[:MAX_RANGES][-1].first
         ranges = " ".join(f"{g.first}-{g.last}" for g in known[:MAX_RANGES])
         log.warning("%s: asking again for %ss %s", device, stream, ranges)
         self.client.publish(f"csm/{device}/resend", f"{stream} {record_log} {ranges}", qos=1)
