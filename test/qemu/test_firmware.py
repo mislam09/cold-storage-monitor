@@ -285,22 +285,32 @@ def test_configuration_over_mqtt(bench):
     assert "high_c=3.500 low_c=1.000" in bench.device.command("config", "high_c=")
 
 
-def test_readings_before_time_sync_are_dated_later(bench):
+@pytest.fixture
+def time_server():
+    """Started by the test when it is time. UDP port 123 needs a permission on Linux."""
+    running = []
+
+    def start():
+        try:
+            running.append(TimeServer())
+        except OSError as error:
+            pytest.skip(f"UDP port 123 is not available: {error}")
+
+    yield start
+    for server in running:
+        server.close()
+
+
+def test_time_of_readings(bench, time_server):
     bench.device.commission(bench.broker.port, CONFIG)
     bench.broker.start()
     bench.receiver.start()
     bench.received(5)
     before = bench.readings()
     assert all(r[5] is None for r in before)
-    try:
-        server = TimeServer()
-    except OSError as error:
-        pytest.skip(f"UDP port 123 is not available: {error}")
-    try:
-        wait_until(lambda: "ts" in bench.device.status(), "time synchronisation", 90)
-        assert_complete(bench, bench.drained())
-    finally:
-        server.close()
+    time_server()
+    wait_until(lambda: "ts" in bench.device.status(), "time synchronisation", 90)
+    assert_complete(bench, bench.drained())
     boot = bench.device.status()["boot"]
     now = time.time()
     dated = {r[2]: r[5] for r in bench.readings() if r[3] == boot}
@@ -315,16 +325,15 @@ def test_readings_before_time_sync_are_dated_later(bench):
     (log,) = {r[1] for r in old}
     bench.device.kill()
     bench.device.erase()
-    server = TimeServer()
-    try:
-        bench.device.commission(bench.broker.port, CONFIG)
-        wait_until(lambda: "ts" in bench.device.status(), "time synchronisation", 90)
-        bench.drained()
-    finally:
-        server.close()
+    bench.device.commission(bench.broker.port, CONFIG)
     assert bench.device.status()["boot"] == boot
-    assert [r for r in bench.readings() if r[1] == log] == old
-    assert all(r[5] >= int(now) for r in bench.readings() if r[1] != log and r[3] == boot)
+    wait_until(lambda: "ts" in bench.device.status(), "time synchronisation", 90)
+    bench.drained()
+    # The first log may have grown by what was on its way when the power went.
+    after = [r for r in bench.readings() if r[1] == log]
+    assert after[: len(old)] == old
+    new = [r[5] for r in bench.readings() if r[1] != log and r[3] == boot]
+    assert new and all(moment >= int(now) for moment in new)
 
 
 def test_production_image_reads_the_sensor_and_survives_wiring_faults(tmp_path):
