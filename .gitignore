@@ -1,8 +1,7 @@
 .pio/
 managed_components/
-sdkconfig.*
-!sdkconfig.defaults
-!sdkconfig.simulation
+sdkconfig.esp32
+sdkconfig.qemu
 __pycache__/
 .venv/
 .pytest_cache/

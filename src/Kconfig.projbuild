@@ -1,0 +1,16 @@
+menu "Cold Storage Monitor"
+
+    config CSM_SIMULATION
+        bool "Simulation build for QEMU"
+        default n
+        help
+            Replaces the 1-Wire bus with a simulated DS18B20 and Wi-Fi with the
+            Ethernet controller that QEMU emulates. All readings are marked as
+            simulated, on flash and on MQTT.
+
+    config CSM_ONEWIRE_GPIO
+        int "GPIO of the 1-Wire data line"
+        range 0 33
+        default 4
+
+endmenu

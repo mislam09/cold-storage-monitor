@@ -1,0 +1,3 @@
+dependencies:
+  espressif/mqtt: "1.2.0"
+  espressif/onewire_bus: "1.1.2"
