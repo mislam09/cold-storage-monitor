@@ -1,0 +1,84 @@
+#pragma once
+
+#include <cstdint>
+
+#include "coldcore/alert_engine.hpp"
+#include "coldcore/config.hpp"
+#include "coldcore/flash_log.hpp"
+#include "coldcore/record.hpp"
+#include "coldcore/sample_validator.hpp"
+
+namespace csm {
+
+// Maps time since boot to wall-clock time.
+class WallClock {
+public:
+    enum class Sync { kRejected, kFirst, kDrift, kStep };
+
+    // Differences below this are drift and are corrected silently.
+    static constexpr int64_t kStepMs = 2000;
+    // 2026-01-01. A server that reports less has no valid time either.
+    static constexpr int64_t kMinEpochMs = 1767225600000;
+
+    Sync set(uint64_t up_ms, int64_t epoch_ms, int32_t& step_s);
+    uint32_t epoch_s(uint64_t up_ms) const;
+
+private:
+    int64_t offset_ms_ = 0;
+    bool synced_ = false;
+};
+
+// The sampling side: validates a sample, stores it, applies the alert rules and
+// stores an event if something changed. Owned by one task; the logs are shared
+// with the uplink.
+//
+// The logs are the only persistent state. A restart continues from the newest
+// event and the readings after it.
+class Monitor {
+public:
+    struct Options {
+        uint32_t boot = 0;
+        bool simulated = false;
+    };
+
+    Monitor(FlashLog& readings, FlashLog& events) : readings_(readings), events_(events) {}
+
+    // Call once, after both logs are mounted. Returns the number of stored
+    // readings that were evaluated again.
+    uint32_t start(const Options& options, const Config& config);
+
+    // Returns false if the reading could not be stored. Alerts are evaluated
+    // either way.
+    bool on_sample(const SensorResult& raw, uint64_t up_ms);
+    void on_time_sync(uint64_t up_ms, int64_t epoch_ms);
+    void set_config(const Config& config) { config_ = config; }
+
+    const Config& config() const { return config_; }
+    const AlertState& alerts() const { return state_; }
+    const Reading& last_reading() const { return last_; }
+    uint32_t unsaved_records() const { return unsaved_; }
+    bool has_reading() const { return has_last_; }
+    uint32_t epoch_s(uint64_t up_ms) const { return clock_.epoch_s(up_ms); }
+
+    // Highest boot number found in either log. Keeps boot numbers unique if the
+    // counter in NVS is lost.
+    static uint32_t newest_boot(FlashLog& readings, FlashLog& events);
+
+private:
+    void evaluate(const Reading& reading, uint32_t seq);
+    void append_event(Event& event);
+
+    FlashLog& readings_;
+    FlashLog& events_;
+    Options options_;
+    Config config_;
+    SampleValidator validator_;
+    WallClock clock_;
+    AlertState state_;
+    Reading last_;
+    bool has_last_ = false;
+    uint32_t last_seq_ = 0;
+    uint32_t unsaved_ = 0;
+};
+
+}  // namespace csm

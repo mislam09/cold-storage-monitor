@@ -1,0 +1,208 @@
+#include <unity.h>
+
+#include <memory>
+
+#include "coldcore/monitor.hpp"
+#include "coldcore/uplink.hpp"
+#include "world.hpp"
+
+using namespace csm;
+using namespace csm::test;
+
+namespace {
+
+constexpr int64_t kEpochMs = 1790000000000;
+
+struct Rig {
+    World world;
+    Config config;
+    std::unique_ptr<Device> d;
+    uint64_t up_ms = 0;
+
+    explicit Rig(uint32_t delay_s = 300, uint32_t reading_sectors = 6) : world(reading_sectors) {
+        config.delay_s = delay_s;
+        config.stuck_after_s = 0;
+        restart();
+    }
+    void restart() {
+        d = std::make_unique<Device>(world, config);
+        up_ms = 0;
+    }
+    void minutes(int n, MilliC temp) {
+        for (int i = 0; i < n; ++i) {
+            up_ms += 60000;
+            d->monitor.on_sample({SensorStatus::kOk, temp + i % 2 * 62}, up_ms);
+        }
+    }
+    Broker& deliver() {
+        d->pump(up_ms);
+        return world.broker;
+    }
+};
+
+void test_active_alert_survives_restart_and_is_not_raised_again() {
+    Rig r;
+    r.minutes(10, 9000);
+    TEST_ASSERT_TRUE(r.d->monitor.alerts().active(Condition::kHigh));
+    const uint32_t id = r.d->monitor.alerts().raise_id[0];
+    for (int i = 0; i < 5; ++i) {
+        r.restart();
+        TEST_ASSERT_EQUAL_UINT32(id, r.d->monitor.alerts().raise_id[0]);
+        r.minutes(10, 9000);
+    }
+    r.minutes(1, 4000);
+    TEST_ASSERT_EQUAL_UINT32(1, r.deliver().count_events("\"raised\":[\"high\"]"));
+    TEST_ASSERT_EQUAL_UINT32(1, r.world.broker.count_events("\"cleared\":[\"high\"]"));
+}
+
+void test_pending_excursion_continues_across_restarts() {
+    // A device that restarts more often than the alert delay must still raise.
+    Rig r(300);
+    for (int boot = 0; boot < 4; ++boot) {
+        r.minutes(3, 9000);
+        r.restart();
+    }
+    TEST_ASSERT_TRUE(r.d->monitor.alerts().active(Condition::kHigh));
+    TEST_ASSERT_EQUAL_UINT32(1, r.deliver().count_events("\"raised\":[\"high\"]"));
+}
+
+void test_outage_length_counts_if_the_clock_was_known() {
+    Rig r(3600);
+    r.d->monitor.on_time_sync(1000, kEpochMs);
+    r.minutes(2, 9000);
+    r.restart();
+    r.d->monitor.on_time_sync(1000, kEpochMs + 2 * 3600 * 1000);
+    r.minutes(1, 9000);
+    TEST_ASSERT_TRUE(r.d->monitor.alerts().active(Condition::kHigh));
+
+    Rig unknown(3600);
+    unknown.minutes(2, 9000);
+    unknown.restart();
+    unknown.minutes(1, 9000);
+    TEST_ASSERT_FALSE(unknown.d->monitor.alerts().active(Condition::kHigh));
+}
+
+void test_reading_without_its_event_is_made_good_at_restart() {
+    Rig r(0);
+    r.minutes(1, 4000);
+    // The reading reaches flash, then the power fails on the first write of the
+    // event (its log is empty, so that is the erase of its first sector).
+    r.world.power.cut_at(r.world.power.operations() + 2, PowerSupply::Tear::kNotStarted);
+    bool cut = false;
+    try {
+        r.minutes(1, 9000);
+    } catch (const PowerCut&) {
+        cut = true;
+    }
+    TEST_ASSERT_TRUE(cut);
+    r.world.power.disarm();
+    TEST_ASSERT_EQUAL_UINT32(1, r.d->events.next_seq());
+    r.restart();
+    TEST_ASSERT_TRUE(r.d->monitor.alerts().active(Condition::kHigh));
+    TEST_ASSERT_EQUAL_UINT32(1, r.deliver().count_events("\"raised\":[\"high\"],\"cleared\":[],\"active\":[\"high\"],\"reading\":2"));
+}
+
+void test_replay_is_bounded() {
+    Rig r(300, 64);
+    r.minutes(5000, 4000);
+    r.restart();
+    TEST_ASSERT_EQUAL_UINT32(kMaxReplay, r.d->replayed);
+}
+
+void test_losing_the_readings_partition_keeps_the_alert() {
+    Rig r;
+    r.minutes(200, 4000);
+    r.minutes(10, 9000);
+    for (uint8_t& cell : r.world.reading_flash.cells()) cell = 0x5A;
+    r.restart();
+    TEST_ASSERT_TRUE(r.d->monitor.alerts().active(Condition::kHigh));
+    r.minutes(3, 9000);
+    r.restart();
+    TEST_ASSERT_EQUAL_UINT32(3, r.d->replayed);
+    r.minutes(1, 4000);
+    TEST_ASSERT_FALSE(r.d->monitor.alerts().active(Condition::kHigh));
+}
+
+void test_losing_the_events_partition_raises_again() {
+    Rig r;
+    r.minutes(10, 9000);
+    for (uint8_t& cell : r.world.event_flash.cells()) cell = 0xA5;
+    r.restart();
+    TEST_ASSERT_TRUE(r.d->monitor.alerts().active(Condition::kHigh));
+    TEST_ASSERT_EQUAL_UINT32(1, r.d->events.stats().pending);
+}
+
+void test_boot_number_never_repeats() {
+    Rig r;
+    r.minutes(1, 4000);
+    TEST_ASSERT_EQUAL_UINT32(1, r.d->boot);
+    r.restart();
+    TEST_ASSERT_EQUAL_UINT32(2, r.d->boot);
+    r.d->monitor.on_time_sync(1000, kEpochMs);  // only an event, no reading
+    r.restart();
+    TEST_ASSERT_EQUAL_UINT32(3, r.d->boot);
+}
+
+void test_readings_before_and_after_time_sync() {
+    Rig r;
+    r.minutes(1, 4000);
+    r.d->monitor.on_time_sync(90000, kEpochMs);
+    r.minutes(1, 4000);
+    Broker& b = r.deliver();
+    TEST_ASSERT_EQUAL(std::string::npos, b.readings.at(1).find("\"ts\""));
+    TEST_ASSERT_NOT_EQUAL(std::string::npos, b.readings.at(2).find("\"ts\":1790000030"));
+    // The receiver dates reading 1 with this event.
+    TEST_ASSERT_NOT_EQUAL(std::string::npos, b.events.at(1).find("\"up_ms\":90000,\"ts\":1790000000"));
+}
+
+void test_clock_steps() {
+    Rig r;
+    r.d->monitor.on_time_sync(1000, 0);  // server without valid time
+    TEST_ASSERT_EQUAL_UINT32(1, r.d->events.next_seq());
+    r.d->monitor.on_time_sync(1000, kEpochMs);
+    r.d->monitor.on_time_sync(11000, kEpochMs + 10000 + 1500);  // drift: no event
+    TEST_ASSERT_EQUAL_UINT32(2, r.d->events.next_seq());
+    r.d->monitor.on_time_sync(21000, kEpochMs + 20000 - 3600 * 1000);
+    TEST_ASSERT_EQUAL_UINT32(1, r.deliver().count_events("\"step_s\":-3601"));
+}
+
+void test_clock_step_does_not_disturb_alert_timing() {
+    Rig r(300);
+    r.d->monitor.on_time_sync(1000, kEpochMs);
+    r.minutes(3, 9000);
+    r.d->monitor.on_time_sync(r.up_ms, kEpochMs + 7 * 86400 * 1000ll);
+    r.minutes(2, 9000);
+    TEST_ASSERT_FALSE(r.d->monitor.alerts().active(Condition::kHigh));
+    r.minutes(1, 9000);
+    TEST_ASSERT_TRUE(r.d->monitor.alerts().active(Condition::kHigh));
+}
+
+void test_dead_flash_does_not_stop_alerting() {
+    Rig r(0);
+    r.world.reading_flash.fail_writes = r.world.event_flash.fail_writes = true;
+    TEST_ASSERT_FALSE(r.d->monitor.on_sample({SensorStatus::kOk, 9000}, 60000));
+    TEST_ASSERT_TRUE(r.d->monitor.alerts().active(Condition::kHigh));
+    TEST_ASSERT_EQUAL_UINT32(2, r.d->monitor.unsaved_records());
+}
+
+}  // namespace
+
+void setUp() {}
+void tearDown() {}
+
+int main() {
+    UNITY_BEGIN();
+    RUN_TEST(test_active_alert_survives_restart_and_is_not_raised_again);
+    RUN_TEST(test_pending_excursion_continues_across_restarts);
+    RUN_TEST(test_outage_length_counts_if_the_clock_was_known);
+    RUN_TEST(test_reading_without_its_event_is_made_good_at_restart);
+    RUN_TEST(test_replay_is_bounded);
+    RUN_TEST(test_losing_the_readings_partition_keeps_the_alert);
+    RUN_TEST(test_losing_the_events_partition_raises_again);
+    RUN_TEST(test_boot_number_never_repeats);
+    RUN_TEST(test_readings_before_and_after_time_sync);
+    RUN_TEST(test_clock_steps);
+    RUN_TEST(test_clock_step_does_not_disturb_alert_timing);
+    RUN_TEST(test_dead_flash_does_not_stop_alerting);
+    return UNITY_END();
+}
