@@ -138,22 +138,23 @@ class Device:
 
 
 class Broker:
-    """mosquitto with persistence, so that a stop does not lose what it accepted."""
+    """mosquitto with the settings that this project recommends."""
 
     def __init__(self, directory: Path, port: int) -> None:
         self.port = port
+        self._directory = directory
         self._config = directory / "mosquitto.conf"
-        self._config.write_text(
-            f"listener {port} 127.0.0.1\nallow_anonymous true\n"
-            f"persistence true\npersistence_location {directory}/\n"
-            "max_queued_messages 0\n"
-        )
+        recommended = (ROOT / "receiver" / "mosquitto.conf").read_text()
+        self._config.write_text(recommended.replace("listener 1883", f"listener {port}"))
         self._log = (directory / "mosquitto.log").open("ab")
         self._process: subprocess.Popen | None = None
 
     def start(self) -> None:
         self._process = subprocess.Popen(
-            [MOSQUITTO, "-c", self._config], stdout=self._log, stderr=self._log
+            [MOSQUITTO, "-c", self._config],
+            cwd=self._directory,
+            stdout=self._log,
+            stderr=self._log,
         )
 
         def listening():
@@ -168,6 +169,11 @@ class Broker:
             self._process.terminate()
             self._process.wait(10)
             self._process = None
+
+    def crash(self) -> None:
+        self._process.kill()
+        self._process.wait()
+        self._process = None
 
     def freeze(self) -> None:
         """Connections stay open, but nothing is answered any more."""

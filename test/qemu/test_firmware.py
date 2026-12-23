@@ -80,13 +80,17 @@ def test_broker_that_stops_answering(bench):
     assert_complete(bench, status)
 
 
-def test_receiver_restart_loses_nothing(bench):
+def test_broker_crash_while_the_receiver_is_away_loses_nothing(bench):
     bench.device.commission(bench.broker.port, CONFIG)
     bench.broker.start()
     bench.receiver.start()
     bench.received(3)
     bench.receiver.stop()
-    time.sleep(5)
+    time.sleep(5)  # the broker acknowledges these readings and queues them
+    bench.broker.crash()
+    bench.broker.start()
+    bench.device.wait_line("connection closed")
+    bench.drained()
     bench.receiver.start()
     status = bench.drained()
     assert_complete(bench, status)
