@@ -3,8 +3,9 @@
     uv run --project receiver test/qemu/soak.py [--minutes 5] [--seed 1] [--port 18519]
 
 Cuts the device's power, kills and restarts the broker, and changes temperature and
-sensor at random. Half of the time a killed broker also loses its data. Exit status 1 if a number is missing, a record was altered, or
-an alert was raised or cleared twice in a row.
+sensor at random. Half of the time a killed broker also loses its data. Exit status
+1 if a number is missing at the end, a record was altered, or an alert was raised or
+cleared twice in a row.
 """
 
 import argparse
