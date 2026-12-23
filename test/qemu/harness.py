@@ -68,6 +68,7 @@ class Device:
 
     def __init__(self, directory: Path, environment: str = "qemu") -> None:
         self.flash = directory / "flash.bin"
+        self._environment = environment
         self.log = (directory / "serial.log").open("ab")
         self.lines: list[str] = []
         self._process: subprocess.Popen | None = None
@@ -80,6 +81,18 @@ class Device:
         with self.flash.open("r+b") as f:
             f.seek(offset)
             f.write(random.Random(seed).randbytes(size))
+
+    def flip_bit(self, partition: str, position: int) -> None:
+        offset, _ = partitions()[partition]
+        with self.flash.open("r+b") as f:
+            f.seek(offset + position)
+            byte = f.read(1)[0]
+            f.seek(offset + position)
+            f.write(bytes([byte ^ 1]))
+
+    def erase(self) -> None:
+        """Back to a factory-new device. The device identity is not in the flash."""
+        create_flash(self.flash, self._environment)
 
     def attach(self, sensor: "WireSensor") -> None:
         """Connects a sensor to UART1, the 1-Wire bus of the production image."""
@@ -128,13 +141,13 @@ class Device:
     def commission(self, port: int, config: str) -> None:
         """First start of a blank device, up to the restart that applies the settings."""
         self.power_on()
-        self.wait_line("Returned from app_main")
+        self.wait_line("console ready")
         self.command(f"broker mqtt://{HOST}:{port}")
         self.command(f"ntp {HOST}")
         self.command(f"set {config}")
         start = len(self.lines)
         self.command("restart", "restarting")
-        self.wait_line("Returned from app_main", start=start)
+        self.wait_line("console ready", start=start)
 
 
 class Broker:

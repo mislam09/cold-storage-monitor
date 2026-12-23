@@ -48,6 +48,17 @@ void write_stack(csm::JsonWriter& json, const char* key, TaskHandle_t task) {
 
 }  // namespace
 
+bool reset_was_crash() {
+    switch (esp_reset_reason()) {
+        case ESP_RST_PANIC:
+        case ESP_RST_INT_WDT:
+        case ESP_RST_TASK_WDT:
+        case ESP_RST_WDT:
+        case ESP_RST_BROWNOUT: return true;
+        default: return false;
+    }
+}
+
 size_t encode_status(const StatusSources& src, const TaskStacks& stacks, uint32_t lost_events,
                      char* out, size_t size) {
     const SamplerSnapshot s = src.sampler.snapshot();
@@ -57,6 +68,7 @@ size_t encode_status(const StatusSources& src, const TaskStacks& stacks, uint32_
         .text("version", esp_app_get_description()->version)
         .number("boot", src.boot)
         .text("reset", reset_reason())
+        .number("crashes", src.crashes)
         .number("up_ms", static_cast<int64_t>(uptime_ms()));
     if (s.clock_epoch_s != 0) json.number("ts", s.clock_epoch_s);
     if (src.simulated) json.flag("sim", true);

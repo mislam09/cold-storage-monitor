@@ -10,6 +10,7 @@ namespace {
 constexpr char kTag[] = "settings";
 constexpr char kConfigKey[] = "config";
 constexpr char kBootKey[] = "boot";
+constexpr char kCrashesKey[] = "crashes";
 }  // namespace
 
 void Settings::open() {
@@ -37,6 +38,25 @@ uint32_t Settings::next_boot(uint32_t newest_boot_in_logs) {
         ESP_LOGW(kTag, "boot counter not saved");
     }
     return boot;
+}
+
+uint32_t Settings::count_crashes(bool crashed) {
+    if (!crashed) {
+        forget_crashes();
+        return 0;
+    }
+    uint32_t crashes = 0;
+    nvs_get_u32(handle_, kCrashesKey, &crashes);
+    ++crashes;
+    if (nvs_set_u32(handle_, kCrashesKey, crashes) != ESP_OK || nvs_commit(handle_) != ESP_OK) {
+        ESP_LOGW(kTag, "crash counter not saved");
+    }
+    return crashes;
+}
+
+void Settings::forget_crashes() {
+    // Writes only if there is something to forget.
+    if (nvs_erase_key(handle_, kCrashesKey) == ESP_OK) nvs_commit(handle_);
 }
 
 csm::Config Settings::load_config() {

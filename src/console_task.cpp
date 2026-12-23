@@ -5,11 +5,13 @@
 #include <string_view>
 
 #include "driver/uart.h"
+#include "esp_log.h"
 #include "esp_system.h"
 #include "sensor_bus.hpp"
 
 namespace {
 
+constexpr char kTag[] = "console";
 constexpr uart_port_t kPort = UART_NUM_0;
 
 constexpr char kHelp[] =
@@ -42,7 +44,11 @@ TaskHandle_t ConsoleTask::start() {
 }
 
 void ConsoleTask::run() {
-    ESP_ERROR_CHECK(uart_driver_install(kPort, 512, 0, 0, nullptr, 0));
+    if (const esp_err_t err = uart_driver_install(kPort, 512, 0, 0, nullptr, 0); err != ESP_OK) {
+        ESP_LOGE(kTag, "no console: %s", esp_err_to_name(err));
+        vTaskSuspend(nullptr);
+    }
+    std::puts("console ready");
     char line[kLineMax];
     size_t used = 0;
     bool too_long = false;

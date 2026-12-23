@@ -1,5 +1,6 @@
 #include <cstdio>
 
+#include "coldcore/backoff.hpp"
 #include "coldcore/monitor.hpp"
 #include "coldcore/uplink.hpp"
 #include "comms_task.hpp"
@@ -67,7 +68,7 @@ void mount(csm::FlashLog& log, PartitionFlash& flash, const char* name) {
 
 Sampler* s_sampler_for_sntp = nullptr;
 
-void start_sntp(Sampler& sampler) {
+esp_err_t start_sntp(Sampler& sampler) {
     static char server[Settings::kTextMax];
     if (!s_settings.get("ntp", server)) std::snprintf(server, sizeof server, "pool.ntp.org");
     s_sampler_for_sntp = &sampler;
@@ -75,7 +76,43 @@ void start_sntp(Sampler& sampler) {
     config.sync_cb = [](timeval* tv) {
         s_sampler_for_sntp->post_time(uptime_ms(), tv->tv_sec * 1000ll + tv->tv_usec / 1000);
     };
-    ESP_ERROR_CHECK(esp_netif_sntp_init(&config));
+    return esp_netif_sntp_init(&config);
+}
+
+// Can be repeated after an error.
+esp_err_t try_network(Sampler& sampler) {
+    esp_err_t err = esp_netif_init();
+    if (err != ESP_OK) return err;
+    err = esp_event_loop_create_default();
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return err;  // the latter: it exists
+    err = network_start(s_settings);
+    return err == ESP_OK ? start_sntp(sampler) : err;
+}
+
+// Starting the network is what is most likely to crash: Wi-Fi draws the highest
+// current, and its driver aborts on some errors. A device that crashed three times
+// in a row therefore measures for a while before it tries again. Should it crash
+// even without the network, that was not the cause, and the next start has it again.
+constexpr uint32_t kCrashesBeforePause = 3;
+constexpr uint32_t kPauseMs = 10 * 60 * 1000;
+constexpr uint32_t kStableMs = 60 * 1000;
+
+void start_network(Sampler& sampler, uint32_t crashes) {
+    if (crashes % (kCrashesBeforePause + 1) == kCrashesBeforePause) {
+        ESP_LOGE(kTag, "%u crashes in a row, network starts in %u s", static_cast<unsigned>(crashes),
+                 static_cast<unsigned>(kPauseMs / 1000));
+        vTaskDelay(pdMS_TO_TICKS(kPauseMs));
+    }
+    csm::Backoff backoff{1000, 60000};
+    for (;;) {
+        const esp_err_t err = try_network(sampler);
+        if (err == ESP_OK) break;
+        ESP_LOGE(kTag, "network not started: %s", esp_err_to_name(err));
+        vTaskDelay(pdMS_TO_TICKS(backoff.next_delay_ms(s_random)));
+    }
+    if (crashes == 0) return;
+    vTaskDelay(pdMS_TO_TICKS(kStableMs));
+    s_settings.forget_crashes();
 }
 
 }  // namespace
@@ -95,25 +132,21 @@ extern "C" void app_main() {
     ESP_LOGI(kTag, "boot %u, %u stored readings evaluated again", static_cast<unsigned>(boot),
              static_cast<unsigned>(replayed));
 
+    const uint32_t crashes = s_settings.count_crashes(reset_was_crash());
     uint8_t mac[6];
     ESP_ERROR_CHECK(esp_efuse_mac_get_default(mac));
     std::snprintf(s_device_id, sizeof s_device_id, "csm-%02x%02x%02x", mac[3], mac[4], mac[5]);
 
-    static const StatusSources sources{s_device_id, boot, kSimulated, s_settings.was_reset(),
+    static const StatusSources sources{s_device_id, boot, crashes, kSimulated, s_settings.was_reset(),
                                        sampler, s_readings, s_events, s_uplink};
     s_transport.init(s_settings, s_device_id, kSimulated);
     static CommsTask comms(s_uplink, s_transport, config, sources);
 
-    // Sampling starts before the network is touched. If Wi-Fi, DHCP or the
-    // broker address is broken, readings are already being stored.
+    // The network comes last. Whatever is wrong with it, readings are being stored
+    // and the console can be used to correct the settings.
     sampler.start([] { s_transport.wake(); });
-
-    ESP_ERROR_CHECK(esp_netif_init());
-    ESP_ERROR_CHECK(esp_event_loop_create_default());
-    network_start(s_settings);
-    start_sntp(sampler);
     comms.start();
-
     static ConsoleTask console(s_settings, config, comms);
     comms.set_console_task(console.start());
+    start_network(sampler, crashes);
 }

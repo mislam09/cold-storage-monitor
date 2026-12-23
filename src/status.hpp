@@ -10,6 +10,7 @@
 struct StatusSources {
     const char* device_id;
     uint32_t boot;
+    uint32_t crashes;  // in a row before this start
     bool simulated;
     bool settings_reset;
     Sampler& sampler;
@@ -23,6 +24,9 @@ struct TaskStacks {
     TaskHandle_t console;
     uint32_t mqtt_free;
 };
+
+// True if the firmware or the supply failed, not if somebody restarted the device.
+bool reset_was_crash();
 
 constexpr size_t kStatusMax = 1536;
 

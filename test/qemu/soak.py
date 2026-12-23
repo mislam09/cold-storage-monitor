@@ -34,7 +34,7 @@ def disturb(device: Device, broker: Broker, rng: random.Random, seconds: float) 
             device.power_on()
             device_restarts += 1
         elif action == "sensor":
-            device.wait_line("Returned from app_main")
+            device.wait_line("console ready")
             device.command(rng.choice(SENSOR))
         elif broker_up:
             broker.crash(lose_data=rng.random() < 0.5)
@@ -112,7 +112,7 @@ def main() -> int:
 
             device.kill()
             device.power_on()
-            device.wait_line("Returned from app_main")
+            device.wait_line("console ready")
 
             def drained():
                 s = device.status()

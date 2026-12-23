@@ -19,6 +19,10 @@ public:
     // Unique as long as either NVS or the logs survive.
     uint32_t next_boot(uint32_t newest_boot_in_logs);
 
+    // Starts in a row that followed a crash, this one included.
+    uint32_t count_crashes(bool crashed);
+    void forget_crashes();
+
     csm::Config load_config();
     bool save_config(const csm::Config& config);
 

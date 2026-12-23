@@ -16,9 +16,6 @@ def assert_complete(bench, status):
     bench.received(status["readings"]["next_seq"] - 1)
     for stream, key in (("reading", "readings"), ("event", "events")):
         report = bench.report(stream)
-        if report is None:
-            assert status[key]["next_seq"] == 1
-            continue
         assert report.first == 1
         assert report.gaps == ()
         assert report.conflicts == 0
@@ -44,7 +41,7 @@ def test_broker_outage_with_power_cuts(bench):
     for seconds in (3.0, 1.3, 6.7):
         bench.device.kill()
         bench.device.power_on()
-        bench.device.wait_line("Returned from app_main")
+        bench.device.wait_line("console ready")
         time.sleep(seconds)
     held = bench.device.status()
     assert held["active"] == ["high"]
@@ -141,7 +138,7 @@ def test_hanging_sensor_driver_is_recovered_by_the_watchdog(bench):
     start = len(bench.device.lines)
     bench.device.command("sim hang")
     bench.device.wait_line("task_wdt.*sampler", 45, start)
-    bench.device.wait_line("Returned from app_main", 45, start)
+    bench.device.wait_line("console ready", 45, start)
     status = bench.drained()
     assert status["reset"] == "task_watchdog"
     bench.received(status["readings"]["next_seq"] + 2)
@@ -157,6 +154,76 @@ def test_garbage_in_flash_does_not_stop_the_device(bench, damaged):
     bench.receiver.start()
     bench.received(5)
     assert_complete(bench, bench.drained())
+
+
+def test_new_limits_do_not_judge_old_readings(bench):
+    bench.device.commission(bench.broker.port, CONFIG)
+    bench.broker.start()
+    bench.receiver.start()
+    bench.received(12)  # all at 4 C
+    # The restart may come before the sampler has seen the new configuration.
+    bench.device.command("set high_c=3.5 low_c=1 delay_s=15")
+    changed_after = bench.device.status()["readings"]["next_seq"] - 1
+    bench.device.command("restart", "restarting")
+    wait_until(lambda: bench.alerts() != [], "the alert", 60)
+    (alert,) = bench.alerts()
+    assert alert["raised"] == ["high"]
+    assert alert["reading"] >= changed_after + 13
+    _, text = bench.receiver.run("alerts")
+    assert "limits 1.0 to 3.5 C, hysteresis 0.5 C, delay 15 s" in text
+
+
+def test_stuck_sensor(bench):
+    bench.device.commission(bench.broker.port, CONFIG + " stuck_after_s=6")
+    bench.broker.start()
+    bench.receiver.start()
+    bench.received(15)
+    assert all(fault is None for *_, fault, _ in bench.readings())
+    bench.device.command("sim fault frozen")
+    wait_until(lambda: any(r[7] == "stuck" for r in bench.readings()), "the fault", 20)
+    wait_until(lambda: bench.device.status()["active"] == ["sensor_fault"], "the alert", 10)
+    bench.device.command("sim fault none")
+    wait_until(lambda: bench.device.status()["active"] == [], "the fault to clear", 10)
+    assert "temp_c" in bench.device.status()
+
+
+def test_damaged_reading_is_reported_as_lost(bench):
+    bench.device.commission(bench.broker.port, CONFIG)
+    bench.broker.start()
+    bench.receiver.start()
+    bench.received(5)
+    bench.broker.stop()
+    time.sleep(6)
+    status = bench.device.status()["readings"]
+    bench.device.kill()
+    # Not the newest one: a damaged record at the end counts as a torn write.
+    lost = status["next_seq"] - 3
+    assert lost >= status["undelivered_from"]
+    bench.device.flip_bit("readings", 32 * lost + 6)
+    bench.device.power_on()
+    bench.device.wait_line("console ready")
+    bench.broker.start()
+    after = bench.drained()
+    assert after["readings"]["damaged"] == 1
+    bench.received(after["readings"]["next_seq"] - 2)
+    # One status shows the gap and the next one leads to the request. Each start
+    # sends one.
+    for _ in range(2):
+        bench.device.kill()
+        bench.device.power_on()
+        bench.device.wait_line("comms: connected", 60)
+        time.sleep(2)  # the status follows
+    wait_until(
+        lambda: (
+            [(g.first, g.last, g.reason) for g in bench.report("reading").gaps]
+            == [(lost, lost, "unreadable")]
+        ),
+        "the answer that the reading is lost",
+        60,
+    )
+    report = bench.report("reading")
+    assert report.conflicts == 0
+    assert report.received == report.last - 1
 
 
 def test_sensor_faults_are_reported_and_never_as_temperature(bench):
@@ -214,7 +281,7 @@ def test_configuration_over_mqtt(bench):
 
     bench.device.kill()
     bench.device.power_on()
-    bench.device.wait_line("Returned from app_main")
+    bench.device.wait_line("console ready")
     assert "high_c=3.500 low_c=1.000" in bench.device.command("config", "high_c=")
 
 
@@ -242,6 +309,23 @@ def test_readings_before_time_sync_are_dated_later(bench):
     # The boot before never saw a clock, so its readings stay undated.
     assert all(r[5] is None for r in bench.readings() if r[3] != boot)
 
+    # Boot numbers start again on an erased flash. The clock of the new log must
+    # not touch the old one.
+    old = bench.readings()
+    (log,) = {r[1] for r in old}
+    bench.device.kill()
+    bench.device.erase()
+    server = TimeServer()
+    try:
+        bench.device.commission(bench.broker.port, CONFIG)
+        wait_until(lambda: "ts" in bench.device.status(), "time synchronisation", 90)
+        bench.drained()
+    finally:
+        server.close()
+    assert bench.device.status()["boot"] == boot
+    assert [r for r in bench.readings() if r[1] == log] == old
+    assert all(r[5] >= int(now) for r in bench.readings() if r[1] != log and r[3] == boot)
+
 
 def test_production_image_reads_the_sensor_and_survives_wiring_faults(tmp_path):
     """The image for real hardware, with the real 1-Wire driver.
@@ -260,7 +344,7 @@ def test_production_image_reads_the_sensor_and_survives_wiring_faults(tmp_path):
         return wait_until(match, str(expected), 30)
 
     try:
-        device.wait_line("Returned from app_main")
+        device.wait_line("console ready")
         device.command("set interval_s=1 fault_samples=2 delay_s=0 max_rate_c_per_min=600")
         assert "sim" not in shows(temp_c=4.0, active=[])
         sensor.celsius = -3.5
@@ -278,7 +362,32 @@ def test_production_image_reads_the_sensor_and_survives_wiring_faults(tmp_path):
         sensor.line_low = False
         status = shows(temp_c=4.5, active=[])
         assert status["boot"] == 1
-        assert status["events"]["pending"] == 6
+        # Two configurations, three alerts raised and three cleared.
+        assert status["events"]["pending"] == 8
+    finally:
+        device.kill()
+        sensor.close()
+
+
+def test_crash_in_the_network_start_does_not_stop_sampling(tmp_path):
+    """QEMU has no radio, so the Wi-Fi driver aborts as soon as it is started."""
+    device, sensor = Device(tmp_path, "esp32"), WireSensor()
+    device.attach(sensor)
+    device.power_on()
+    try:
+        device.wait_line("console ready")
+        device.command("set interval_s=1")
+        device.command("wifi somewhere secret")
+        device.command("restart", "restarting")
+        device.wait_line("3 crashes in a row, network starts in 600 s", 60)
+        first = device.status()
+        assert first["reset"] == "panic"
+        wait_until(
+            lambda: device.status()["readings"]["next_seq"] >= first["readings"]["next_seq"] + 5,
+            "five more readings",
+            20,
+        )
+        assert device.status()["boot"] == first["boot"]
     finally:
         device.kill()
         sensor.close()

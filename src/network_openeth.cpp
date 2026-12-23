@@ -10,7 +10,8 @@ namespace {
 std::atomic<bool> s_up{false};
 }
 
-void network_start(Settings&) {
+// Exists only in the emulator, so an error here is a mistake in the build.
+esp_err_t network_start(Settings&) {
     const esp_netif_config_t netif_config = ESP_NETIF_DEFAULT_ETH();
     esp_netif_t* netif = esp_netif_new(&netif_config);
 
@@ -30,6 +31,7 @@ void network_start(Settings&) {
         ETH_EVENT, ETHERNET_EVENT_DISCONNECTED,
         [](void*, esp_event_base_t, int32_t, void*) { s_up = false; }, nullptr));
     ESP_ERROR_CHECK(esp_eth_start(eth));
+    return ESP_OK;
 }
 
 bool network_up() { return s_up; }
