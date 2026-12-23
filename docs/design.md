@@ -88,8 +88,8 @@ again, and the receiver checks for gaps:
    and `undelivered_from`. Everything below the last one has been acknowledged by
    the broker.
 2. If the receiver misses a number in that range in two status messages in a row,
-   it publishes `<stream> <log id> <first> <last>` to `csm/<device>/resend`. One
-   status is not enough, because it can overtake readings that are still queued.
+   it publishes `<stream> <log id> <first>-<last> ...`, with up to 8 ranges, to
+   `csm/<device>/resend`. One status is not enough, because it can overtake readings that are still queued.
 3. The device reads these records from flash and publishes them after its backlog.
    The request is not stored. If the connection drops, the next status leads to a
    new request.

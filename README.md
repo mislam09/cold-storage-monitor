@@ -1,9 +1,10 @@
 # Cold Storage Monitor
 
 ESP32 firmware that measures the temperature in a refrigerator, freezer or cold
-room and raises an alert when it stays outside the limits. Every reading is kept
-in flash until an MQTT broker has confirmed it. A network outage or a power cut
-does not lose stored readings, and the receiver can prove it.
+room and raises an alert when it stays outside the limits. Every reading is written
+to flash first and sent to an MQTT broker when there is a connection. Network outages
+and power cuts do not lose stored readings while the buffer lasts, and the receiver
+shows any gap.
 
 It is meant for people who run their own MQTT broker and want readings they can
 check for gaps. It comes with a command-line receiver that stores readings in
@@ -121,7 +122,7 @@ mosquitto_pub -t csm/csm-a1b2c3/config/set -m 'high_c=-15 low_c=-25 delay_s=1800
 | `csm/<device>/event` | alert raised or cleared, or clock set, QoS 1 |
 | `csm/<device>/status` | device state once a minute, retained |
 | `csm/<device>/online` | `1`, or `0` as last will, retained |
-| `csm/<device>/resend` | request of a receiver: `reading 098932b7 8 12` |
+| `csm/<device>/resend` | request of a receiver: `reading 098932b7 8-12 20-20` |
 
 ```json
 {"log":"098932b7","seq":31,"boot":3,"up_ms":19071,"ts":1798052872,"sim":true,"temp_c":4.312}
