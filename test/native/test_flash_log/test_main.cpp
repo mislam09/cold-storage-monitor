@@ -266,6 +266,20 @@ void test_worn_cell_is_skipped() {
     TEST_ASSERT_GREATER_THAN_UINT32(0, d.log->stats().damaged);
 }
 
+// Cells of the word that marks a record as delivered no longer erase. The record
+// must not count as delivered, and must not come back after it was.
+void test_worn_delivered_mark() {
+    for (const uint32_t worn : {1, 4}) {
+        Device d(4);
+        for (uint32_t i = 0; i < worn; ++i) d.flash.stuck_low_bytes.push_back(5 * 32 + 28 + i);
+        append_n(d.boot(), 10);
+        TEST_ASSERT_EQUAL_UINT32(10, pending(d.boot()).size());
+        for (uint32_t seq = 1; seq <= 10; ++seq) TEST_ASSERT_TRUE(d.log->ack(seq));
+        TEST_ASSERT_EQUAL_UINT32(0, pending(d.boot()).size());
+        TEST_ASSERT_EQUAL_UINT32(11, d.log->next_seq());
+    }
+}
+
 void test_dead_flash_reports_failure_and_returns() {
     Device d(4);
     append_n(d.boot(), 10);
@@ -325,6 +339,7 @@ int main() {
     RUN_TEST(test_any_garbage_mounts_and_works);
     RUN_TEST(test_random_bit_rot_yields_no_wrong_record_and_no_number_twice);
     RUN_TEST(test_worn_cell_is_skipped);
+    RUN_TEST(test_worn_delivered_mark);
     RUN_TEST(test_dead_flash_reports_failure_and_returns);
     RUN_TEST(test_unusable_geometry_is_refused);
     RUN_TEST(test_shipped_capacity);

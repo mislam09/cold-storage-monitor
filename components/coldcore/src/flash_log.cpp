@@ -272,6 +272,10 @@ uint32_t FlashLog::append(const void* payload) {
             return next_seq_++;
         }
         ++io_failures_;
+        // The record may be readable next to a worn cell. Void it, or its number
+        // would exist twice and only one of the two could be acknowledged.
+        std::memset(check, 0, sizeof check);
+        flash_->write(addr, check, covered + 4);
     }
     return 0;
 }
