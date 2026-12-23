@@ -256,9 +256,8 @@ Production image, `pio run -e esp32`:
 | Backlog | 32 readings delivered in 0.8 s |
 
 The stack and heap figures are the lowest of two runs. They are from a build without
-Wi-Fi, and the delivery time
-is that of an emulator and a broker on the same machine. They have to be measured
-again on hardware.
+Wi-Fi, and the delivery time is that of an emulator and a broker on the same machine.
+They have to be measured again on hardware.
 
 The power-cut test covers 626 flash operations, each interrupted in 6 ways (3756
 runs), and about 127,000 further restarts at random moments. No stored reading was
