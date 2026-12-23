@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <string_view>
 
 #include "driver/uart.h"
 #include "esp_system.h"
@@ -31,6 +32,8 @@ char* next_word(char*& cursor) {
     return word;
 }
 
+void echo(std::string_view text) { uart_write_bytes(kPort, text.data(), text.size()); }
+
 }  // namespace
 
 TaskHandle_t ConsoleTask::start() {
@@ -47,6 +50,7 @@ void ConsoleTask::run() {
         char c;
         if (uart_read_bytes(kPort, &c, 1, portMAX_DELAY) != 1) continue;
         if (c == '\r' || c == '\n') {
+            if (used > 0) echo("\r\n");
             line[used] = '\0';
             if (too_long) {
                 std::puts("error: line too long");
@@ -56,9 +60,13 @@ void ConsoleTask::run() {
             used = 0;
             too_long = false;
         } else if (c == '\b' || c == 0x7F) {
-            if (used > 0) --used;
+            if (used > 0) {
+                --used;
+                echo("\b \b");
+            }
         } else if (used < sizeof line - 1) {
             line[used++] = c;
+            echo({&c, 1});
         } else {
             too_long = true;
         }
