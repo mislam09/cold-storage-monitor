@@ -27,7 +27,7 @@ struct Header {
 };
 static_assert(sizeof(Header) == 28);
 
-constexpr uint16_t kVersion = 1;
+constexpr uint16_t kVersion = 2;
 
 uint32_t header_crc(const Header& h) { return crc32(&h, offsetof(Header, crc)); }
 
@@ -65,6 +65,10 @@ FlashLog::Slot FlashLog::load(uint32_t sector, uint32_t slot) {
     return parse(raw);
 }
 
+uint32_t FlashLog::record_crc(const uint8_t* record) const {
+    return crc32(record, 4 + payload_size_, crc32(&log_id_, sizeof log_id_));
+}
+
 FlashLog::Slot FlashLog::parse(const uint8_t* raw) const {
     Slot out{SlotState::kDamaged, 0, {}};
     if (is_erased(raw, slot_size_)) {
@@ -72,7 +76,11 @@ FlashLog::Slot FlashLog::parse(const uint8_t* raw) const {
         return out;
     }
     const uint32_t covered = 4 + payload_size_;
-    if (get_u32(raw + covered) != crc32(raw, covered)) return out;
+    if (get_u32(raw + covered) != record_crc(raw)) {
+        // append() never touches this word, so it was not a torn write.
+        if (get_u32(raw + covered + 4) != kErasedWord) out.state = SlotState::kDeliveredLost;
+        return out;
+    }
     out.seq = get_u32(raw);
     std::memcpy(out.payload, raw + 4, payload_size_);
     // A torn acknowledgement leaves some bits set. Reading it as "not
@@ -119,21 +127,62 @@ bool FlashLog::mount(Flash& flash, uint32_t fresh_log_id) {
             next_seq_ = h.first_seq;
         }
     }
+    if (!has_head_) return true;
     for (uint32_t i = 0; i < sectors_; ++i) {
-        if (table_[i].generation != 0) {
-            scan_sector(i);
-        } else if (has_head_) {
-            // The count went with the header. The ring erases evenly, so the
-            // newest sector is a fair estimate.
-            table_[i].erase_count = table_[head_].erase_count;
-        }
+        if (table_[i].generation == 0) continue;
+        const Contents c = scan_sector(i);
+        next_seq_ = std::max(next_seq_, c.next_seq);
+        damaged_ += c.damaged;
     }
+    rebuild_headers();
     return true;
 }
 
-void FlashLog::scan_sector(uint32_t index) {
+// Finds the place of sectors whose header is damaged. The numbers in their
+// records and the generation of a neighbour are enough. Without this, damage to
+// the newest header would hand out its numbers a second time.
+void FlashLog::rebuild_headers() {
+    const uint32_t newest = head_;
+    for (uint32_t k = 1; k < sectors_; ++k) {
+        const uint32_t i = (newest + k) % sectors_;
+        Sector& sector = table_[i];
+        if (sector.generation != 0) continue;
+        const Contents c = scan_sector(i);
+        const Sector& before = table_[(i + sectors_ - 1) % sectors_];
+        const Sector& after = table_[(i + 1) % sectors_];
+        uint32_t generation = 0;
+        if (c.first_seq != 0) {
+            if (before.generation != 0 && before.first_seq < c.first_seq) {
+                generation = before.generation + 1;
+            } else if (c.first_seq < after.first_seq &&
+                       (before.generation == 0 || before.generation > after.generation)) {
+                generation = after.generation - 1;
+            }
+        }
+        // The count went with the header. The ring erases evenly, so the newest
+        // sector is a fair estimate.
+        const uint32_t erase_count = table_[newest].erase_count;
+        // An interrupted erase leaves records whose place is taken already.
+        if (generation == 0 || generation == after.generation) {
+            sector = Sector{};
+            sector.erase_count = erase_count;
+            continue;
+        }
+        sector.generation = generation;
+        sector.first_seq = c.first_seq;
+        sector.erase_count = erase_count;
+        next_seq_ = std::max(next_seq_, c.next_seq);
+        damaged_ += c.damaged;
+        if (generation > table_[head_].generation) head_ = i;
+    }
+}
+
+FlashLog::Contents FlashLog::scan_sector(uint32_t index) {
     Sector& sector = table_[index];
+    Contents out;
+    out.next_seq = sector.first_seq;
     sector.used = 1;
+    sector.pending = 0;
     // A flash read stops the cache on both cores for a moment. Reading slot by
     // slot would do that 32,000 times in a full partition.
     uint8_t chunk[1024];
@@ -148,14 +197,17 @@ void FlashLog::scan_sector(uint32_t index) {
             // Everything up to the last touched slot counts as used, so a slot
             // that was hit by a torn write is never programmed a second time.
             sector.used = static_cast<uint16_t>(first + i + 1);
-            if (s.state == SlotState::kDamaged) {
-                ++damaged_;
+            if (s.state == SlotState::kDamaged || s.state == SlotState::kDeliveredLost) {
+                ++out.damaged;
+                if (s.state == SlotState::kDeliveredLost) ++out.next_seq;
                 continue;
             }
             if (s.state == SlotState::kPending) ++sector.pending;
-            next_seq_ = std::max(next_seq_, s.seq + 1);
+            if (out.first_seq == 0) out.first_seq = s.seq;
+            out.next_seq = s.seq + 1;
         }
     }
+    return out;
 }
 
 bool FlashLog::open_next_sector() {
@@ -204,7 +256,7 @@ uint32_t FlashLog::append(const void* payload) {
     const uint32_t covered = 4 + payload_size_;
     put_u32(record, next_seq_);
     std::memcpy(record + 4, payload, payload_size_);
-    put_u32(record + covered, crc32(record, covered));
+    put_u32(record + covered, record_crc(record));
 
     for (uint32_t attempt = 0; attempt < kMaxOpenAttempts; ++attempt) {
         if (!has_head_ || table_[head_].used >= slots_per_sector_) {
@@ -237,7 +289,7 @@ bool FlashLog::find(uint32_t seq, uint32_t& sector, uint32_t& slot, Slot& out) {
     // can never sit before its nominal position.
     for (uint32_t i = 1 + seq - table_[best].first_seq; i < table_[best].used; ++i) {
         const Slot s = load(best, i);
-        if (s.state == SlotState::kDamaged || s.state == SlotState::kErased) continue;
+        if (s.state != SlotState::kPending && s.state != SlotState::kDelivered) continue;
         if (s.seq > seq) return false;
         if (s.seq == seq) {
             sector = best;

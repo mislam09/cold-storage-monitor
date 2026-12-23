@@ -19,9 +19,9 @@ constexpr auto kNibble = make_nibble_table();
 
 }  // namespace
 
-uint32_t crc32(const void* data, size_t len) {
+uint32_t crc32(const void* data, size_t len, uint32_t previous) {
     const auto* p = static_cast<const uint8_t*>(data);
-    uint32_t crc = 0xFFFFFFFFu;
+    uint32_t crc = ~previous;
     for (size_t i = 0; i < len; ++i) {
         crc ^= p[i];
         crc = (crc >> 4) ^ kNibble[crc & 0xF];

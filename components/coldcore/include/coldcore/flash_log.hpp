@@ -10,7 +10,7 @@ namespace csm {
 // Append-only record log over a ring of NOR flash sectors.
 //
 // Sector: one header slot, then fixed-size record slots.
-// Slot:   seq | payload | crc32(seq, payload) | delivered
+// Slot:   seq | payload | crc32(log id, seq, payload) | delivered
 //
 // `delivered` stays 0xFFFFFFFF until the record has been acknowledged and is
 // then programmed to zero in place, so an acknowledgement costs no erase.
@@ -19,19 +19,22 @@ namespace csm {
 //  - append() returns a sequence number only after the record was read back
 //    from flash and compared.
 //  - Sequence numbers increase by one per record and survive restarts. A write
-//    torn by a power cut leaves a dead slot, not a hole in the numbering.
+//    torn by a power cut leaves a dead slot, not a hole in the numbering. The
+//    number of a record that was delivered is never used again, even if the
+//    record or the header of its sector is damaged later.
 //  - A record is returned only if its CRC matches.
 //  - Each sector is erased once per trip round the ring.
 //  - When the ring is full the oldest sector is erased, delivered or not. The
 //    newest readings are worth more than the oldest, and oldest_seq() tells the
 //    receiver which numbers can no longer arrive.
-//  - mount() accepts any flash content. Unreadable sectors are skipped and
-//    reused when the ring reaches them.
+//  - mount() accepts any flash content. A damaged header is rebuilt from the
+//    records behind it, which carry the log id in their CRC. If no header is
+//    left at all, a new log with a new id begins.
 class FlashLog {
 public:
     // One entry per sector, provided by the caller so that nothing is allocated.
     struct Sector {
-        uint32_t generation = 0;  // 0: no valid header
+        uint32_t generation = 0;  // 0: not part of the log
         uint32_t first_seq = 0;
         uint32_t erase_count = 0;
         uint16_t used = 0;     // next free slot; slot 0 is the header
@@ -81,17 +84,30 @@ public:
 private:
     static constexpr uint32_t kMaxSlot = kMaxPayload + kSlotOverhead;
 
-    enum class SlotState { kErased, kPending, kDelivered, kDamaged };
+    enum class SlotState {
+        kErased,
+        kPending,
+        kDelivered,
+        kDamaged,        // torn write, or a record that no longer reads correctly
+        kDeliveredLost,  // the same, but it had been delivered
+    };
     struct Slot {
         SlotState state;
         uint32_t seq;
         uint8_t payload[kMaxPayload];
     };
+    struct Contents {
+        uint32_t first_seq = 0;  // first valid record; 0: none
+        uint32_t next_seq = 0;
+        uint32_t damaged = 0;
+    };
 
     uint32_t slot_addr(uint32_t sector, uint32_t slot) const;
     Slot load(uint32_t sector, uint32_t slot);
     Slot parse(const uint8_t* raw) const;
-    void scan_sector(uint32_t index);
+    uint32_t record_crc(const uint8_t* record) const;
+    Contents scan_sector(uint32_t index);
+    void rebuild_headers();
     bool open_next_sector();
     bool find(uint32_t seq, uint32_t& sector, uint32_t& slot, Slot& out);
     uint32_t oldest_seq_locked() const;

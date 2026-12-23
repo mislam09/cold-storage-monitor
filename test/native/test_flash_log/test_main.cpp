@@ -111,21 +111,70 @@ void test_sector_with_blank_header_is_erased_before_use() {
     TEST_ASSERT_EQUAL_UINT32(2 * kSlots, pending(d.boot()).size());
 }
 
-// A wrong first_seq would jump the numbering, a wrong generation would reorder
-// the sectors.
-void test_sector_with_damaged_header_is_ignored() {
+// The receiver has all of these numbers already, so none may be used again.
+void test_damaged_header_costs_no_record_and_no_number() {
     constexpr size_t kHeaderBytes = 28;
     for (size_t byte = 0; byte < kHeaderBytes; ++byte) {
         for (int bit = 0; bit < 8; ++bit) {
             Device d(4);
-            append_n(d.boot(), kSlots + 1);
+            append_n(d.boot(), kSlots + 20);
             d.flash.cells()[Flash::kSectorSize + byte] ^= static_cast<uint8_t>(1 << bit);
             FlashLog& log = d.boot();
             TEST_ASSERT_EQUAL_UINT32(1, log.oldest_seq());
-            TEST_ASSERT_EQUAL_UINT32(kSlots + 1, log.next_seq());
-            TEST_ASSERT_EQUAL_UINT32(kSlots, pending(log).size());
+            TEST_ASSERT_EQUAL_UINT32(kSlots + 21, log.next_seq());
+            TEST_ASSERT_EQUAL_UINT32(kSlots + 20, pending(log).size());
         }
     }
+}
+
+void test_damaged_headers_anywhere_in_a_full_ring() {
+    constexpr uint32_t kSectors = 6;
+    for (uint32_t laps = 0; laps < 2; ++laps) {
+        for (uint32_t first = 0; first < kSectors; ++first) {
+            for (uint32_t count = 1; count <= 2; ++count) {
+                Device d(kSectors);
+                const uint32_t written = (laps * kSectors + kSectors - 2) * kSlots + 50;
+                append_n(d.boot(), written);
+                const uint32_t oldest = d.log->oldest_seq();
+                const uint32_t id = d.log->log_id();
+                for (uint32_t i = 0; i < count; ++i) {
+                    d.flash.cells()[(first + i) % kSectors * Flash::kSectorSize] ^= 1;
+                }
+                FlashLog& log = d.boot(0x9999);
+                TEST_ASSERT_EQUAL_HEX32(id, log.log_id());
+                TEST_ASSERT_EQUAL_UINT32(written + 1, log.next_seq());
+                // Of two neighbours at the old end, only one borders on a sector
+                // that tells its place.
+                const size_t lost = count == 2 ? kSlots : 0;
+                TEST_ASSERT_GREATER_OR_EQUAL(written + 1 - oldest - lost, pending(log).size());
+                append_n(log, 3 * kSectors * kSlots);
+                TEST_ASSERT_EQUAL_UINT32(0, d.flash.illegal_writes);
+                const auto left = pending(d.boot());
+                TEST_ASSERT_EQUAL_UINT32(left.back() - left.front() + 1, left.size());
+            }
+        }
+    }
+}
+
+void test_number_of_a_delivered_record_is_not_reused_after_damage() {
+    Device d(4);
+    append_n(d.boot(), 10);
+    TEST_ASSERT_TRUE(d.log->ack(9));
+    TEST_ASSERT_TRUE(d.log->ack(10));
+    for (const uint32_t slot : {9, 10}) d.flash.cells()[slot * 32 + 7] ^= 0x10;
+    TEST_ASSERT_EQUAL_UINT32(11, d.boot().next_seq());
+}
+
+// Records of an abandoned log stay in flash until the ring reaches them.
+void test_records_of_an_older_log_are_not_taken_over() {
+    Device d(4);
+    append_n(d.boot(0x1111), 3 * kSlots);
+    for (uint32_t i = 0; i < 4; ++i) d.flash.cells()[i * Flash::kSectorSize] ^= 1;
+    append_n(d.boot(0x2222), 5);
+    FlashLog& log = d.boot(0x3333);
+    TEST_ASSERT_EQUAL_HEX32(0x2222, log.log_id());
+    TEST_ASSERT_EQUAL_UINT32(6, log.next_seq());
+    TEST_ASSERT_EQUAL_UINT32(5, pending(log).size());
 }
 
 void test_full_log_drops_oldest_and_says_so() {
@@ -188,15 +237,18 @@ void test_any_garbage_mounts_and_works() {
     }
 }
 
-void test_random_bit_rot_never_yields_a_wrong_record() {
+void test_random_bit_rot_yields_no_wrong_record_and_no_number_twice() {
     std::minstd_rand random(11);
     for (int round = 0; round < 300; ++round) {
         Device d(4);
         append_n(d.boot(), 3 * kSlots + round);
+        for (uint32_t seq = 1; seq < d.log->next_seq(); ++seq) d.log->ack(seq);
+        const uint32_t next = d.log->next_seq();
         for (int flips = 0; flips < 40; ++flips) {
             d.flash.cells()[random() % d.flash.cells().size()] ^= static_cast<uint8_t>(1u << (random() % 8));
         }
         FlashLog& log = d.boot();
+        TEST_ASSERT_GREATER_OR_EQUAL_UINT32(next, log.next_seq());
         pending(log);  // checks every payload
         const uint32_t seq = log.append(payload_for(log.next_seq()).data());
         TEST_ASSERT_NOT_EQUAL(0, seq);
@@ -262,13 +314,16 @@ int main() {
     RUN_TEST(test_numbering_continues_when_everything_was_delivered_and_erased);
     RUN_TEST(test_numbering_survives_in_the_header_alone);
     RUN_TEST(test_sector_with_blank_header_is_erased_before_use);
-    RUN_TEST(test_sector_with_damaged_header_is_ignored);
+    RUN_TEST(test_damaged_header_costs_no_record_and_no_number);
+    RUN_TEST(test_damaged_headers_anywhere_in_a_full_ring);
+    RUN_TEST(test_number_of_a_delivered_record_is_not_reused_after_damage);
+    RUN_TEST(test_records_of_an_older_log_are_not_taken_over);
     RUN_TEST(test_full_log_drops_oldest_and_says_so);
     RUN_TEST(test_wear_is_even);
     RUN_TEST(test_corrupt_record_is_never_returned);
     RUN_TEST(test_partial_ack_means_not_delivered);
     RUN_TEST(test_any_garbage_mounts_and_works);
-    RUN_TEST(test_random_bit_rot_never_yields_a_wrong_record);
+    RUN_TEST(test_random_bit_rot_yields_no_wrong_record_and_no_number_twice);
     RUN_TEST(test_worn_cell_is_skipped);
     RUN_TEST(test_dead_flash_reports_failure_and_returns);
     RUN_TEST(test_unusable_geometry_is_refused);
