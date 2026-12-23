@@ -16,7 +16,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from csm_receiver.store import Store
+from csm_receiver.store import LogReport, Store
 from harness import Broker, Device, Receiver, wait_until
 
 SENSOR = ("sim temp 12", "sim temp 4", "sim temp -3", "sim fault open", "sim fault none")
@@ -57,10 +57,14 @@ def requested_again(receiver_log: str) -> set[tuple[str, int]]:
     }
 
 
-def missing(database: Path) -> list:
+def is_complete(report: LogReport, next_seq: dict[str, int]) -> bool:
+    return report.first == 1 and not report.gaps and report.last >= next_seq[report.stream] - 1
+
+
+def caught_up(database: Path, next_seq: dict[str, int]) -> bool:
     store = Store(database)
     try:
-        return [gap for r in store.report() for gap in r.gaps]
+        return all(is_complete(r, next_seq) for r in store.report())
     finally:
         store.close()
 
@@ -69,7 +73,7 @@ def check(database: Path, next_seq: dict[str, int]) -> bool:
     store = Store(database)
     good = True
     for r in store.report():
-        complete = r.first == 1 and not r.gaps and r.last >= next_seq[r.stream] - 1
+        complete = is_complete(r, next_seq)
         good = good and complete and r.conflicts == 0
         print(
             f"{r.stream}s: {r.received} received, {r.duplicates} duplicates, "
@@ -115,16 +119,17 @@ def main() -> int:
                 return s if s["readings"]["pending"] <= 1 and s["events"]["pending"] == 0 else None
 
             status = wait_until(drained, "an empty device buffer", 120)
-            # What the broker lost is requested after the second status message.
-            wait_until(lambda: not missing(receiver.db), "the missing records", 240)
+            next_seq = {
+                "reading": status["readings"]["next_seq"],
+                "event": status["events"]["next_seq"],
+            }
+            # The receiver reconnects within 30 s. What the broker lost is requested
+            # after the second status message.
+            wait_until(lambda: caught_up(receiver.db, next_seq), "the last records", 240)
         finally:
             device.kill()
             receiver.stop()
             broker.stop()
-        next_seq = {
-            "reading": status["readings"]["next_seq"],
-            "event": status["events"]["next_seq"],
-        }
         requested = requested_again((directory / "receiver.log").read_text())
         print(f"{len(requested)} records requested again after the broker lost them")
         return 0 if check(receiver.db, next_seq) else 1
