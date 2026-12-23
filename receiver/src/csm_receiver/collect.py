@@ -68,7 +68,7 @@ class Collector:
         if result == "conflict":
             log.error("%s: a different record with the same number is stored already", topic)
         if stream == "event" and result == "new":
-            print(describe_alert(device, None, json.loads(payload)) or "", end="", flush=True)
+            print(describe_event(device, None, json.loads(payload)) or "", end="", flush=True)
 
     def _recover(self, device: str, stream: str, record_log: str) -> None:
         """Asks for records that the broker acknowledged but never passed on.
@@ -88,7 +88,16 @@ class Collector:
         self.client.publish(f"csm/{device}/resend", f"{stream} {record_log} {ranges}", qos=1)
 
 
-def describe_alert(device: str, moment: str | None, event: dict) -> str | None:
+def describe_event(device: str, moment: str | None, event: dict) -> str | None:
+    """One line for an alert or a new configuration, None for anything else."""
+    simulated = " [simulated]" if event.get("sim") else ""
+    prefix = f"{moment}  {device}" if moment else device
+    if event.get("type") == "config":
+        return (
+            f"{prefix}  limits {event['low_c']:.1f} to {event['high_c']:.1f} C, "
+            f"hysteresis {event['hysteresis_c']:.1f} C, delay {event['delay_s']} s, "
+            f"interval {event['interval_s']} s (after reading {event['reading']}){simulated}\n"
+        )
     if event.get("type") != "alert":
         return None
     changes = [f"{c} raised" for c in event["raised"]] + [f"{c} cleared" for c in event["cleared"]]
@@ -99,9 +108,7 @@ def describe_alert(device: str, moment: str | None, event: dict) -> str | None:
             details.append(
                 f"limit {event[f'{side}_c']:.1f} C, worst {event[f'{side}_peak_c']:.2f} C"
             )
-    simulated = " [simulated]" if event.get("sim") else ""
-    when = f"{moment}  " if moment else ""
-    return f"{when}{device}  {', '.join(changes)} ({'; '.join(details)}){simulated}\n"
+    return f"{prefix}  {', '.join(changes)} ({'; '.join(details)}){simulated}\n"
 
 
 def configure_logging() -> None:

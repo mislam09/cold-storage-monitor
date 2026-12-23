@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from csm_receiver.collect import describe_alert
+from csm_receiver.collect import describe_event
 from csm_receiver.store import Gap, InvalidRecord, Pause, Store
 
 DEVICE = "csm-1"
@@ -143,21 +143,66 @@ def test_clock_steps_correct_what_was_dated_before_them(store):
     store.add(DEVICE, "event", time_event(4, 1, 60_000, 1790000060, after=3, step_s=year))
     store.add(DEVICE, "reading", reading(4, up_ms=70_000, ts=1790000070))
     assert [r[5] - 1790000000 for r in store.readings()] == [10, 30, 50, 70]
-    assert next(store.alerts())[1] == 1790000050
+    assert next(store.events("alert"))[1] == 1790000050
+
+
+def config_event(seq, after, interval_s):
+    body = {
+        "log": "eaa", "seq": seq, "boot": 1, "up_ms": 0, "type": "config",
+        "readings_log": "aa", "reading": after, "high_c": 8.0, "low_c": 2.0, "hysteresis_c": 0.5,
+        "delay_s": 900, "fault_samples": 3, "interval_s": interval_s,
+    }  # fmt: skip
+    return json.dumps(body).encode()
 
 
 def test_pauses_are_reported_even_if_numbering_is_complete(store):
     start = 1790000000
+    store.add(DEVICE, "event", config_event(1, after=0, interval_s=60))
     store.add(DEVICE, "reading", reading(1, boot=1, up_ms=1000, ts=start))
-    store.add(DEVICE, "reading", reading(2, boot=1, up_ms=61_000, ts=start + 60))
+    store.add(DEVICE, "reading", reading(2, boot=1, up_ms=61_005, ts=start + 60))
     store.add(DEVICE, "reading", reading(3, boot=2, up_ms=1000, ts=start + 7260))
-    store.add(DEVICE, "reading", reading(4, boot=2, up_ms=901_000, ts=start + 8160))
+    store.add(DEVICE, "reading", reading(4, boot=2, up_ms=121_000, ts=start + 7380))
     store.add(DEVICE, "reading", reading(5, boot=3, up_ms=1000))
+    store.add(DEVICE, "reading", reading(6, boot=3, up_ms=181_000))
     assert only_log(store).gaps == ()
-    assert store.pauses(DEVICE, "aa", 300) == (
-        [Pause(start + 60, start + 7260, True), Pause(start + 7260, start + 8160, False)],
+    assert store.pauses(DEVICE, "aa") == (
+        [
+            Pause(2, start + 60, 7200, True),
+            Pause(3, start + 7260, 120, False),
+            Pause(5, None, 180, False),
+        ],
         1,
     )
+
+
+def test_the_configured_interval_is_not_a_pause(store):
+    # 600 s, then 10 s from number 3 on, then 600 s again after number 5.
+    for seq, (after, interval_s) in enumerate(((0, 600), (3, 10), (5, 600)), start=1):
+        store.add(DEVICE, "event", config_event(seq, after, interval_s))
+    for seq, second in enumerate((0, 600, 1200, 1700, 1710, 2310, 2910), start=1):
+        store.add(DEVICE, "reading", reading(seq, up_ms=1000 * second + 5))
+    assert store.pauses(DEVICE, "aa") == ([], 0)
+
+
+def test_missing_numbers_are_not_skipped_samples(store):
+    store.add(DEVICE, "event", config_event(1, after=0, interval_s=60))
+    store.add(DEVICE, "reading", reading(1, up_ms=1000))
+    store.add(DEVICE, "reading", reading(9, up_ms=481_000))
+    assert store.pauses(DEVICE, "aa") == ([], 0)
+
+
+def test_without_a_known_interval_no_pause_is_claimed(store):
+    for seq in (1, 2, 3):
+        store.add(DEVICE, "reading", reading(seq, up_ms=seq * 3_600_000))
+    store.add(DEVICE, "reading", reading(4, up_ms=10 * 3_600_000))
+    assert store.pauses(DEVICE, "aa") == ([Pause(3, None, 7 * 3600, False)], 0)
+
+
+@pytest.mark.parametrize("change", [{"interval_s": None}, {"high_c": "x"}, {"readings_log": 7}])
+def test_unusable_configuration_events_are_refused(store, change):
+    body = json.loads(config_event(1, after=0, interval_s=60)) | change
+    with pytest.raises(InvalidRecord):
+        store.add(DEVICE, "event", json.dumps(body).encode())
 
 
 def test_fault_has_no_temperature(store):
@@ -207,7 +252,7 @@ def test_incomplete_alerts_are_refused(store, missing):
         "log": "ee", "seq": 1, "boot": 1, "up_ms": 1, "type": "alert", "raised": ["high"],
         "cleared": [], "reading": 7, "temp_c": 9.0, "high_c": 8.0, "high_peak_c": 9.5,
     }  # fmt: skip
-    assert "limit 8.0 C, worst 9.50 C" in describe_alert(DEVICE, None, body)
+    assert "limit 8.0 C, worst 9.50 C" in describe_event(DEVICE, None, body)
     del body[missing]
     with pytest.raises(InvalidRecord):
         store.add(DEVICE, "event", json.dumps(body).encode())

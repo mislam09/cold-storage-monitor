@@ -10,11 +10,13 @@ import json
 import re
 import sqlite3
 import time
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
+
+MAX_INTERVAL_S = 3600  # that the firmware accepts
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS record (
@@ -79,8 +81,9 @@ class Gap:
 class Pause:
     """Time without a measurement: the device was off, or it skipped samples."""
 
-    start: int  # time of the reading before
-    end: int  # time of the reading after
+    after: int  # number of the reading before
+    start: int | None  # its time, if known
+    seconds: int
     restarted: bool
 
 
@@ -262,27 +265,52 @@ class Store:
         ).fetchone()
         return [g for g in self._gaps(key, oldest) if g.reason == "unreceived"]
 
-    def pauses(self, device: str, log: str, longer_than: int) -> tuple[list[Pause], int]:
+    def pauses(self, device: str, log: str) -> tuple[list[Pause], int]:
         """Pauses in a readings log, and the number of restarts of unknown length.
 
         Complete numbering proves that every reading arrived. It says nothing
-        about the time in which the device took none.
+        about the time in which the device took none. A pause is a distance of more
+        than one and a half intervals between two consecutive readings.
         """
+        changes = deque(
+            self._db.execute(
+                "SELECT json_extract(body, '$.reading'), json_extract(body, '$.interval_s')"
+                " FROM record WHERE device = ? AND stream = 'event'"
+                " AND json_extract(body, '$.type') = 'config'"
+                " AND json_extract(body, '$.readings_log') = ? ORDER BY boot, seq",
+                (device, log),
+            )
+        )
+        # Until the first configuration event is here, only what no interval explains.
+        interval = MAX_INTERVAL_S
         pauses, unknown = [], 0
         clock = _Clock(self._db)
         dated = (
-            (boot, clock.time(device, "reading", log, seq, boot, up_ms, ts))
+            (seq, boot, up_ms, clock.time(device, "reading", log, seq, boot, up_ms, ts))
             for seq, boot, up_ms, ts in self._db.execute(
                 "SELECT seq, boot, up_ms, ts FROM record"
                 " WHERE device = ? AND stream = 'reading' AND log = ? ORDER BY seq",
                 (device, log),
             )
         )
-        for (previous_boot, previous), (boot, moment) in pairwise(dated):
-            if moment is None or previous is None:
-                unknown += boot != previous_boot
-            elif moment - previous > longer_than:
-                pauses.append(Pause(previous, moment, boot != previous_boot))
+        for (seq, boot, up_ms, start), (next_seq, next_boot, next_up_ms, end) in pairwise(dated):
+            while changes and changes[0][0] < seq:
+                interval = changes.popleft()[1]
+            longest = interval
+            while changes and changes[0][0] == seq:
+                interval = changes.popleft()[1]
+                longest = max(longest, interval)
+            if next_seq != seq + 1:
+                continue  # reported as a gap
+            if boot == next_boot:
+                seconds = (next_up_ms - up_ms) / 1000
+            elif start is not None and end is not None:
+                seconds = end - start
+            else:
+                unknown += 1
+                continue
+            if seconds > 1.5 * longest:
+                pauses.append(Pause(seq, start, round(seconds), boot != next_boot))
         return pauses, unknown
 
     def _gaps(self, key: Sequence[str], start: int) -> Iterator[Gap]:
@@ -310,11 +338,11 @@ class Store:
         for lower, upper in missing:
             yield from _classify(lower, upper, oldest, undelivered_from)
 
-    def alerts(self) -> Iterator[tuple[str, int | None, dict]]:
-        """All alert events, each with its corrected time if that is known."""
+    def events(self, *types: str) -> Iterator[tuple[str, int | None, dict]]:
+        """All events of these types, each with its corrected time if that is known."""
         for device, *_, moment, text in self._dated("event", "body"):
             body = json.loads(text)
-            if body.get("type") == "alert":
+            if body.get("type") in types:
                 yield device, moment, body
 
     def readings(self) -> Iterator[tuple]:
@@ -367,15 +395,13 @@ def _log_id(body: dict, name: str = "log") -> str:
 def _check_content(stream: str, body: dict) -> None:
     if "ts" in body:
         _integer(body, "ts")
-    for name in ("temp_c", "high_c", "high_peak_c", "low_c", "low_peak_c"):
+    is_alert = stream == "event" and body.get("type") == "alert"
+    for name in ("temp_c", "high_c", "high_peak_c", "low_c", "low_peak_c", "hysteresis_c"):
         value = body.get(name, 0)
         if type(value) not in (int, float) or not abs(value) < 1000:
             raise InvalidRecord(f"{name} is not a temperature")
-    if ("high_c" in body) != ("high_peak_c" in body) or ("low_c" in body) != ("low_peak_c" in body):
-        raise InvalidRecord("a limit without a peak, or the reverse")
     if not re.fullmatch("[a-z_]+", str(body.get("fault", "none"))):
         raise InvalidRecord("fault is not a valid name")
-    is_alert = stream == "event" and body.get("type") == "alert"
     if (stream == "reading" or is_alert) and ("temp_c" in body) == ("fault" in body):
         raise InvalidRecord("neither a temperature nor a fault, or both")
     if "readings_log" in body:
@@ -383,8 +409,18 @@ def _check_content(stream: str, body: dict) -> None:
         _integer(body, "reading")
     if "step_s" in body and (type(body["step_s"]) is not int or not abs(body["step_s"]) < 2**32):
         raise InvalidRecord("step_s is not a valid number")
+    if stream == "event" and body.get("type") == "config":
+        for name in ("reading", "interval_s", "delay_s", "fault_samples"):
+            _integer(body, name)
+        for name in ("high_c", "low_c", "hysteresis_c"):
+            if name not in body:
+                raise InvalidRecord(f"configuration without {name}")
+        _log_id(body, "readings_log")
     if is_alert:
         _integer(body, "reading")
+        for side in ("high", "low"):
+            if (f"{side}_c" in body) != (f"{side}_peak_c" in body):
+                raise InvalidRecord("a limit without a peak, or the reverse")
         for name in ("raised", "cleared"):
             if not isinstance(body.get(name), list):
                 raise InvalidRecord(f"{name} is not a list")

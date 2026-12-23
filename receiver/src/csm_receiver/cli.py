@@ -8,7 +8,7 @@ import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from .collect import Collector, configure_logging, describe_alert
+from .collect import Collector, configure_logging, describe_event
 from .store import Pause, Store
 
 
@@ -54,7 +54,7 @@ def _report(args: argparse.Namespace) -> int:
         if not r.gaps and not r.conflicts:
             print("  complete")
         if r.stream == "reading":
-            _print_pauses(*store.pauses(r.device, r.log, args.pause))
+            _print_pauses(*store.pauses(r.device, r.log))
     return 0 if complete else 1
 
 
@@ -68,17 +68,18 @@ EXPLANATION = {
 def _print_pauses(pauses: list[Pause], unknown: int) -> None:
     for p in pauses:
         reason = "device restarted" if p.restarted else "samples skipped"
-        length = timedelta(seconds=p.end - p.start)
-        print(f"  no reading from {_time(p.start)} to {_time(p.end)} ({length}), {reason}")
+        length = timedelta(seconds=p.seconds)
+        where = f"after number {p.after}" + (f", {_time(p.start)}" if p.start is not None else "")
+        print(f"  no reading for {length} {where}: {reason}")
     if unknown:
         print(f"  restarts before the clock was set, pause of unknown length: {unknown}")
 
 
 def _alerts(args: argparse.Namespace) -> int:
-    for device, moment, event in _open(args.db).alerts():
+    for device, moment, event in _open(args.db).events("alert", "config"):
         undated = f"boot {event['boot']} +{event['up_ms'] / 1000:.0f} s"
         when = undated if moment is None else _time(moment)
-        print(describe_alert(device, when, event), end="")
+        print(describe_event(device, when, event), end="")
     return 0
 
 
@@ -126,17 +127,8 @@ def main() -> None:
     collect.add_argument("--broker", default="localhost:1883", metavar="HOST[:PORT]")
     collect.add_argument("--client-id", default="csm-receiver", help="keep it stable between runs")
     collect.add_argument("--username", help="the password is read from CSM_MQTT_PASSWORD")
-    report = command(
-        "report", _report, "show missing numbers and pauses; exit status 1 if data was lost"
-    )
-    report.add_argument(
-        "--pause",
-        type=int,
-        default=300,
-        metavar="SECONDS",
-        help="list times without a reading that are longer than this (default: %(default)s)",
-    )
-    command("alerts", _alerts, "list alert events")
+    command("report", _report, "show missing numbers and pauses; exit status 1 if data was lost")
+    command("alerts", _alerts, "list alerts and changes of the limits")
     command("export", _export, "write all readings as CSV")
 
     args = parser.parse_args()

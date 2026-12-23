@@ -80,7 +80,7 @@ def check(database: Path, next_seq: dict[str, int]) -> bool:
             f"{r.conflicts} altered, {'complete' if complete else f'missing {r.gaps}'}"
         )
     active, alternating = set(), True
-    alerts = sorted((event for _, _, event in store.alerts()), key=lambda e: e["seq"])
+    alerts = sorted((event for _, _, event in store.events("alert")), key=lambda e: e["seq"])
     for event in alerts:
         raised, cleared = set(event["raised"]), set(event["cleared"])
         alternating = alternating and not raised & active and cleared <= active

@@ -37,7 +37,7 @@ def bench(tmp_path, port):
     def alerts():
         store = Store(receiver.db)
         try:
-            return [event for _, _, event in store.alerts()]
+            return [event for _, _, event in store.events("alert")]
         finally:
             store.close()
 
