@@ -107,11 +107,17 @@ bool FlashLog::mount(Flash& flash, uint32_t fresh_log_id) {
     uint32_t newest_generation = 0;
     for (uint32_t i = 0; i < sectors_; ++i) {
         table_[i] = Sector{};
-        Header h;
-        if (!flash.read(slot_addr(i, 0), &h, sizeof h)) {
+        uint8_t start[2 * kMaxSlot];
+        if (!flash.read(slot_addr(i, 0), start, 2 * slot_size_)) {
             ++io_failures_;
             continue;
         }
+        // A sector without header and first record stays at `used` = 0. In a new
+        // log that is most of them, and reading them all would take time.
+        if (is_erased(start, 2 * slot_size_)) continue;
+        table_[i].used = 1;
+        Header h;
+        std::memcpy(&h, start, sizeof h);
         if (h.magic != kMagic || h.version != kVersion || h.slot_size != slot_size_ ||
             h.generation == 0 || h.crc != header_crc(h)) {
             continue;
@@ -147,7 +153,7 @@ void FlashLog::rebuild_headers() {
         const uint32_t i = (newest + k) % sectors_;
         Sector& sector = table_[i];
         if (sector.generation != 0) continue;
-        const Contents c = scan_sector(i);
+        const Contents c = sector.used == 0 ? Contents{} : scan_sector(i);
         const Sector& before = table_[(i + sectors_ - 1) % sectors_];
         const Sector& after = table_[(i + 1) % sectors_];
         uint32_t generation = 0;

@@ -122,7 +122,8 @@ void test_damaged_header_costs_no_record_and_no_number() {
             FlashLog& log = d.boot();
             TEST_ASSERT_EQUAL_UINT32(1, log.oldest_seq());
             TEST_ASSERT_EQUAL_UINT32(kSlots + 21, log.next_seq());
-            TEST_ASSERT_EQUAL_UINT32(kSlots + 20, pending(log).size());
+            append_n(log, 1);
+            TEST_ASSERT_EQUAL_UINT32(kSlots + 21, pending(log).size());
         }
     }
 }
