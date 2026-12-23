@@ -6,8 +6,8 @@
 namespace csm {
 namespace {
 
-std::string_view take_word(std::string_view& text) {
-    const size_t end = std::min(text.find(' '), text.size());
+std::string_view take_until(char separator, std::string_view& text) {
+    const size_t end = std::min(text.find(separator), text.size());
     const std::string_view word = text.substr(0, end);
     text.remove_prefix(std::min(end + 1, text.size()));
     return word;
@@ -22,11 +22,20 @@ bool parse_number(std::string_view word, int base, uint32_t& out) {
 }  // namespace
 
 bool parse_resend(std::string_view text, ResendRequest& out) {
-    const std::string_view stream = take_word(text);
+    out = {};
+    const std::string_view stream = take_until(' ', text);
     if (stream != "reading" && stream != "event") return false;
     out.stream = stream == "event" ? Stream::kEvent : Stream::kReading;
-    return parse_number(take_word(text), 16, out.log_id) && parse_number(take_word(text), 10, out.first) &&
-           parse_number(text, 10, out.last);
+    if (!parse_number(take_until(' ', text), 16, out.log_id)) return false;
+    size_t count = 0;
+    do {
+        if (count == out.ranges.size()) return false;
+        std::string_view last = take_until(' ', text);
+        const std::string_view first = take_until('-', last);
+        SeqRange& range = out.ranges[count++];
+        if (!parse_number(first, 10, range.first) || !parse_number(last, 10, range.last)) return false;
+    } while (!text.empty());
+    return true;
 }
 
 size_t Uplink::in_flight() const {
@@ -56,8 +65,8 @@ void Uplink::on_closed(uint64_t now_ms) {
 void Uplink::drop_session(uint64_t now_ms) {
     transport_.close();
     window_.fill({});
-    requested_events_ = Range{};
-    requested_readings_ = Range{};
+    requested_events_ = {};
+    requested_readings_ = {};
     state_ = State::kWaiting;
     retry_at_ms_ = now_ms + backoff_.next_delay_ms(random_);
 }
@@ -80,8 +89,12 @@ void Uplink::resend(const ResendRequest& request) {
     const bool event = request.stream == Stream::kEvent;
     FlashLog& log = event ? events_ : readings_;
     if (state_ != State::kOnline || request.log_id != log.log_id()) return;
-    (event ? requested_events_ : requested_readings_) =
-        Range{std::max(request.first, log.oldest_seq()), std::min(request.last, log.next_seq() - 1)};
+    ResendRequest::Ranges& ranges = event ? requested_events_ : requested_readings_;
+    ranges = request.ranges;
+    for (SeqRange& range : ranges) {
+        range.first = std::max(range.first, log.oldest_seq());
+        range.last = std::min(range.last, log.next_seq() - 1);
+    }
 }
 
 void Uplink::tick(uint64_t now_ms, bool link_up) {
@@ -156,17 +169,21 @@ bool Uplink::send_event(uint32_t seq, const EventBytes& bytes, uint64_t now_ms) 
 
 // Records that are in flight or no longer readable are skipped.
 bool Uplink::send_requested(uint64_t now_ms) {
-    while (requested_events_.next <= requested_events_.last) {
-        const uint32_t seq = requested_events_.next++;
-        EventBytes bytes;
-        if (is_in_flight(Stream::kEvent, seq) || !events_.read(seq, bytes.data())) continue;
-        return send_event(seq, bytes, now_ms);
+    for (SeqRange& range : requested_events_) {
+        while (range.first <= range.last) {
+            const uint32_t seq = range.first++;
+            EventBytes bytes;
+            if (is_in_flight(Stream::kEvent, seq) || !events_.read(seq, bytes.data())) continue;
+            return send_event(seq, bytes, now_ms);
+        }
     }
-    while (requested_readings_.next <= requested_readings_.last) {
-        const uint32_t seq = requested_readings_.next++;
-        ReadingBytes bytes;
-        if (is_in_flight(Stream::kReading, seq) || !readings_.read(seq, bytes.data())) continue;
-        return send_reading(seq, bytes, now_ms);
+    for (SeqRange& range : requested_readings_) {
+        while (range.first <= range.last) {
+            const uint32_t seq = range.first++;
+            ReadingBytes bytes;
+            if (is_in_flight(Stream::kReading, seq) || !readings_.read(seq, bytes.data())) continue;
+            return send_reading(seq, bytes, now_ms);
+        }
     }
     return false;
 }

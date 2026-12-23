@@ -12,16 +12,22 @@ namespace csm {
 
 enum class Stream : uint8_t { kEvent, kReading };
 
-// A receiver asks for records that the broker acknowledged and then lost.
-struct ResendRequest {
-    Stream stream = Stream::kReading;
-    uint32_t log_id = 0;
-    uint32_t first = 0;
+// Sequence numbers from first to last. Empty if first > last.
+struct SeqRange {
+    uint32_t first = 1;
     uint32_t last = 0;
 };
 
-// Text form: "reading 098932b7 8 12", with the log id in hexadecimal. Returns
-// false if `text` is anything else.
+// A receiver asks for records that the broker acknowledged and then lost.
+struct ResendRequest {
+    using Ranges = std::array<SeqRange, 8>;
+    Stream stream = Stream::kReading;
+    uint32_t log_id = 0;
+    Ranges ranges{};
+};
+
+// Text form: "reading 098932b7 8-12 20-20", with the log id in hexadecimal and
+// one to eight ranges. Returns false if `text` is anything else.
 bool parse_resend(std::string_view text, ResendRequest& out);
 
 // One broker session at a time. open() only starts the attempt; the owner
@@ -89,11 +95,6 @@ private:
         uint64_t sent_ms = 0;
     };
 
-    struct Range {
-        uint32_t next = 1;
-        uint32_t last = 0;
-    };
-
     void drop_session(uint64_t now_ms);
     void fill_window(uint64_t now_ms);
     bool send_event(uint64_t now_ms);
@@ -116,8 +117,8 @@ private:
     uint32_t event_cursor_ = 0;
     uint32_t backlog_cursor_ = 0;
     uint32_t live_cursor_ = 0;
-    Range requested_events_;
-    Range requested_readings_;
+    ResendRequest::Ranges requested_events_{};
+    ResendRequest::Ranges requested_readings_{};
     Counters counters_;
     std::array<char, kMessageMax> message_{};
 };
