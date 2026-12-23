@@ -44,6 +44,25 @@ def wait_until(condition: Callable, what: str, timeout: float):
     raise AssertionError(f"timed out after {timeout:.0f} s waiting for {what}")
 
 
+def create_flash(path: Path, environment: str) -> None:
+    """Writes the flash image of a factory-new device."""
+    image = bytearray(b"\xff" * FLASH_SIZE)
+    for offset, name in (
+        (0x1000, "bootloader.bin"),
+        (0x8000, "partitions.bin"),
+        (0x10000, "firmware.bin"),
+    ):
+        data = (BUILD / environment / name).read_bytes()
+        image[offset : offset + len(data)] = data
+    path.write_bytes(image)
+
+
+def qemu_command(flash: Path) -> list[str]:
+    return [QEMU, "-machine", "esp32", "-m", "4M", "-display", "none", "-monitor", "none",
+            "-serial", "stdio", "-drive", f"file={flash},if=mtd,format=raw",
+            "-nic", "user,model=open_eth"]  # fmt: skip
+
+
 class Device:
     """One ESP32. The flash file is what survives kill()."""
 
@@ -53,15 +72,7 @@ class Device:
         self.lines: list[str] = []
         self._process: subprocess.Popen | None = None
         self._wiring: list[str] = []
-        image = bytearray(b"\xff" * FLASH_SIZE)
-        for offset, name in (
-            (0x1000, "bootloader.bin"),
-            (0x8000, "partitions.bin"),
-            (0x10000, "firmware.bin"),
-        ):
-            data = (BUILD / environment / name).read_bytes()
-            image[offset : offset + len(data)] = data
-        self.flash.write_bytes(image)
+        create_flash(self.flash, environment)
 
     def damage(self, partition: str, seed: int) -> None:
         """Overwrites a partition with random bytes."""
@@ -79,11 +90,11 @@ class Device:
         assert self._process is None
         self.lines = []
         self._process = subprocess.Popen(
-            [QEMU, "-machine", "esp32", "-m", "4M", "-display", "none", "-monitor", "none",
-             "-serial", "stdio", "-drive", f"file={self.flash},if=mtd,format=raw",
-             "-nic", "user,model=open_eth", *self._wiring],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        )  # fmt: skip
+            qemu_command(self.flash) + self._wiring,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
         threading.Thread(target=self._read, args=(self._process, self.lines), daemon=True).start()
 
     def _read(self, process: subprocess.Popen, lines: list[str]) -> None:
