@@ -1,0 +1,127 @@
+import json
+
+import pytest
+
+from csm_receiver.store import Gap, InvalidRecord, Store
+
+DEVICE = "csm-1"
+
+
+@pytest.fixture
+def store(tmp_path):
+    s = Store(tmp_path / "t.db")
+    yield s
+    s.close()
+
+
+def reading(seq, *, boot=1, up_ms=None, log="aa", temp_c=4.0, **extra):
+    body = {"log": log, "seq": seq, "boot": boot, "up_ms": up_ms or seq * 1000, **extra}
+    if "fault" not in extra:
+        body["temp_c"] = temp_c
+    return json.dumps(body).encode()
+
+
+def time_event(seq, boot, up_ms, ts):
+    return json.dumps(
+        {"log": "ee", "seq": seq, "boot": boot, "up_ms": up_ms, "ts": ts, "type": "time"}
+    ).encode()
+
+
+def status(oldest, following, pending, log="aa"):
+    state = {"log": log, "oldest_seq": oldest, "next_seq": following, "pending": pending}
+    return json.dumps({"readings": state, "events": {**state, "log": "ee"}}).encode()
+
+
+def only_log(store, stream="reading"):
+    (report,) = [r for r in store.report() if r.stream == stream]
+    return report
+
+
+def test_duplicates_are_counted_not_stored(store):
+    assert store.add(DEVICE, "reading", reading(1)) == "new"
+    assert store.add(DEVICE, "reading", reading(1)) == "duplicate"
+    report = only_log(store)
+    assert (report.received, report.duplicates, report.gaps) == (1, 1, ())
+
+
+def test_same_number_with_other_content_is_a_conflict(store):
+    store.add(DEVICE, "reading", reading(1, temp_c=4.0))
+    assert store.add(DEVICE, "reading", reading(1, temp_c=9.0)) == "conflict"
+    assert only_log(store).conflicts == 1
+    assert next(store.readings())[6] == 4.0
+
+
+def test_streams_logs_and_devices_have_separate_numbers(store):
+    store.add(DEVICE, "reading", reading(1))
+    assert store.add(DEVICE, "reading", reading(1, log="bb")) == "new"
+    assert store.add("csm-2", "reading", reading(1)) == "new"
+    assert store.add(DEVICE, "event", time_event(1, 1, 5, 1790000000)) == "new"
+
+
+def test_gap_reasons(store):
+    for seq in (1, 2, 10, 11, 20):
+        store.add(DEVICE, "reading", reading(seq))
+    assert [g.reason for g in only_log(store).gaps] == ["waiting", "waiting"]
+
+    store.update_status(DEVICE, status(oldest=6, following=23, pending=3))
+    assert only_log(store).gaps == (
+        Gap(3, 5, "overwritten"),
+        Gap(6, 9, "waiting"),
+        Gap(12, 19, "waiting"),
+        Gap(21, 22, "waiting"),
+    )
+    store.update_status(DEVICE, status(oldest=6, following=21, pending=0))
+    assert only_log(store).gaps == (
+        Gap(3, 5, "overwritten"),
+        Gap(6, 9, "unaccounted"),
+        Gap(12, 19, "unaccounted"),
+    )
+
+
+def test_late_backlog_closes_the_gap(store):
+    for seq in (5, 1, 2, 3, 4):
+        store.add(DEVICE, "reading", reading(seq))
+    assert only_log(store).gaps == ()
+
+
+def test_readings_before_time_sync_are_dated_later(store):
+    store.add(DEVICE, "reading", reading(1, boot=1, up_ms=10_000))
+    store.add(DEVICE, "reading", reading(2, boot=2, up_ms=10_000))
+    store.add(DEVICE, "event", time_event(1, boot=1, up_ms=70_000, ts=1790000060))
+    first, second = store.readings()
+    assert first[5] == 1790000000
+    assert second[5] is None
+
+
+def test_newest_sync_corrects_a_wrong_clock(store):
+    store.add(DEVICE, "reading", reading(1, up_ms=20_000, ts=1700000010))
+    store.add(DEVICE, "event", time_event(1, 1, 10_000, 1700000000))
+    store.add(DEVICE, "event", time_event(2, 1, 30_000, 1790000020))
+    assert next(store.readings())[5] == 1790000010
+
+
+def test_fault_has_no_temperature(store):
+    store.add(DEVICE, "reading", reading(1, fault="no_device"))
+    row = next(store.readings())
+    assert row[6] is None
+    assert row[7] == "no_device"
+
+
+@pytest.mark.parametrize(
+    "payload", [b"", b"{", b"[1]", b'{"seq": 1}', b'{"log":"a","seq":"x","boot":1,"up_ms":1}']
+)
+def test_invalid_messages_are_refused(store, payload):
+    with pytest.raises(InvalidRecord):
+        store.add(DEVICE, "reading", payload)
+    with pytest.raises(InvalidRecord):
+        store.update_status(DEVICE, payload)
+    assert store.report() == []
+
+
+def test_records_survive_reopening(tmp_path):
+    first = Store(tmp_path / "t.db")
+    first.add(DEVICE, "reading", reading(1))
+    first.close()
+    second = Store(tmp_path / "t.db")
+    assert second.add(DEVICE, "reading", reading(1)) == "duplicate"
+    second.close()

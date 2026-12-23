@@ -1,0 +1,29 @@
+[project]
+name = "csm-receiver"
+version = "1.0.0"
+description = "Stores readings from Cold Storage Monitor devices and reports gaps"
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = ["paho-mqtt>=2.1,<3"]
+
+[project.scripts]
+csm-receiver = "csm_receiver.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-xdist>=3", "ruff>=0.8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["csm_receiver", "harness"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

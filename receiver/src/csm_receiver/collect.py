@@ -1,0 +1,90 @@
+"""Subscribes to all devices and writes every record to the store."""
+
+import json
+import logging
+import sys
+
+import paho.mqtt.client as mqtt
+
+from .store import InvalidRecord, Store
+
+log = logging.getLogger("csm-receiver")
+
+TOPICS = [("csm/+/reading", 1), ("csm/+/event", 1), ("csm/+/status", 0)]
+
+
+class Collector:
+    """Acknowledges a message only after it was committed.
+
+    The session is persistent: while the receiver is down, the broker keeps
+    readings for it, within the limits set in the broker.
+    """
+
+    def __init__(self, store: Store, client_id: str) -> None:
+        self._store = store
+        self.client = mqtt.Client(
+            mqtt.CallbackAPIVersion.VERSION2,
+            client_id=client_id,
+            clean_session=False,
+            manual_ack=True,
+        )
+        self.client.on_connect = self._on_connect
+        self.client.on_disconnect = self._on_disconnect
+        self.client.on_message = self._on_message
+
+    def run(self, host: str, port: int) -> None:
+        self.client.reconnect_delay_set(1, 30)
+        self.client.connect_async(host, port)
+        self.client.loop_forever(retry_first_connection=True)
+
+    def _on_connect(self, client, _userdata, _flags, reason, _properties) -> None:
+        if reason.is_failure:
+            log.error("broker refused the connection: %s", reason)
+            return
+        log.info("connected")
+        client.subscribe(TOPICS)
+
+    def _on_disconnect(self, _client, _userdata, _flags, reason, _properties) -> None:
+        log.warning("disconnected: %s", reason)
+
+    def _on_message(self, client, _userdata, message: mqtt.MQTTMessage) -> None:
+        self._handle(message.topic, message.payload)
+        client.ack(message.mid, message.qos)
+
+    def _handle(self, topic: str, payload: bytes) -> None:
+        _, device, stream = topic.split("/")
+        try:
+            if stream == "status":
+                self._store.update_status(device, payload)
+                return
+            result = self._store.add(device, stream, payload)
+        except InvalidRecord as error:
+            # It would arrive again unchanged, so it is dropped here.
+            log.error("%s: dropped invalid message: %s", topic, error)
+            return
+        if result == "conflict":
+            log.error("%s: a different record with the same number is stored already", topic)
+        if stream == "event" and result == "new":
+            print(describe_alert(device, None, json.loads(payload)) or "", end="", flush=True)
+
+
+def describe_alert(device: str, moment: str | None, event: dict) -> str | None:
+    if event.get("type") != "alert":
+        return None
+    changes = [f"{c} raised" for c in event["raised"]] + [f"{c} cleared" for c in event["cleared"]]
+    value = f"{event['temp_c']:.3f} C" if "temp_c" in event else f"fault: {event['fault']}"
+    details = [f"reading {event['reading']}", value]
+    for side in ("high", "low"):
+        if f"{side}_c" in event:
+            details.append(
+                f"limit {event[f'{side}_c']:.1f} C, worst {event[f'{side}_peak_c']:.2f} C"
+            )
+    simulated = " [simulated]" if event.get("sim") else ""
+    when = f"{moment}  " if moment else ""
+    return f"{when}{device}  {', '.join(changes)} ({'; '.join(details)}){simulated}\n"
+
+
+def configure_logging() -> None:
+    logging.basicConfig(
+        stream=sys.stderr, level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
+    )
