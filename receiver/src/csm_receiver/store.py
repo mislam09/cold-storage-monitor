@@ -81,6 +81,15 @@ class Gap:
 
 
 @dataclass(frozen=True)
+class Pause:
+    """Time without a measurement: the device was off, or it skipped samples."""
+
+    start: int  # time of the reading before
+    end: int  # time of the reading after
+    restarted: bool
+
+
+@dataclass(frozen=True)
 class LogReport:
     device: str
     stream: str
@@ -215,6 +224,27 @@ class Store:
             )
         return out
 
+    def pauses(self, device: str, log: str, longer_than: int) -> tuple[list[Pause], int]:
+        """Pauses in a readings log, and the number of restarts of unknown length.
+
+        Complete numbering proves that every reading arrived. It says nothing
+        about the time in which the device took none.
+        """
+        pauses, unknown = [], 0
+        for boot, moment, previous_boot, previous in self._db.execute(
+            "SELECT * FROM (SELECT boot, time, LAG(boot) OVER w, LAG(time) OVER w"
+            " FROM dated_record WHERE device = ? AND stream = 'reading' AND log = ?"
+            " WINDOW w AS (ORDER BY seq)) WHERE boot IS NOT NULL",
+            (device, log),
+        ):
+            if previous_boot is None:
+                continue
+            if moment is None or previous is None:
+                unknown += boot != previous_boot
+            elif moment - previous > longer_than:
+                pauses.append(Pause(previous, moment, boot != previous_boot))
+        return pauses, unknown
+
     def _missing(self, key: tuple[str, str, str]) -> Iterator[tuple[int, int]]:
         yield from self._db.execute(
             "SELECT previous + 1, seq - 1 FROM ("
@@ -224,6 +254,7 @@ class Store:
         )
 
     def alerts(self) -> Iterator[tuple[str, int | None, dict]]:
+        """All alert events, each with its corrected time if that is known."""
         for device, moment, body in self._db.execute(
             "SELECT device, time, body FROM dated_record"
             " WHERE stream = 'event' AND json_extract(body, '$.type') = 'alert'"

@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from csm_receiver.store import Gap, InvalidRecord, Store
+from csm_receiver.store import Gap, InvalidRecord, Pause, Store
 
 DEVICE = "csm-1"
 
@@ -98,6 +98,20 @@ def test_newest_sync_corrects_a_wrong_clock(store):
     store.add(DEVICE, "event", time_event(1, 1, 10_000, 1700000000))
     store.add(DEVICE, "event", time_event(2, 1, 30_000, 1790000020))
     assert next(store.readings())[5] == 1790000010
+
+
+def test_pauses_are_reported_even_if_numbering_is_complete(store):
+    start = 1790000000
+    store.add(DEVICE, "reading", reading(1, boot=1, up_ms=1000, ts=start))
+    store.add(DEVICE, "reading", reading(2, boot=1, up_ms=61_000, ts=start + 60))
+    store.add(DEVICE, "reading", reading(3, boot=2, up_ms=1000, ts=start + 7260))
+    store.add(DEVICE, "reading", reading(4, boot=2, up_ms=901_000, ts=start + 8160))
+    store.add(DEVICE, "reading", reading(5, boot=3, up_ms=1000))
+    assert only_log(store).gaps == ()
+    assert store.pauses(DEVICE, "aa", 300) == (
+        [Pause(start + 60, start + 7260, True), Pause(start + 7260, start + 8160, False)],
+        1,
+    )
 
 
 def test_fault_has_no_temperature(store):

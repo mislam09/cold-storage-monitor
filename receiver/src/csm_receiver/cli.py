@@ -1,20 +1,18 @@
-"""Command line: collect, report, alerts, export."""
+"""Stores readings from Cold Storage Monitor devices and reports gaps."""
 
 import argparse
 import contextlib
 import csv
 import os
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from .collect import Collector, configure_logging, describe_alert
-from .store import Store
+from .store import Pause, Store
 
 
-def _time(moment: int | None) -> str:
-    if moment is None:
-        return "unsynchronised"
+def _time(moment: int) -> str:
     return datetime.fromtimestamp(moment, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -30,7 +28,8 @@ def _collect(args: argparse.Namespace) -> int:
 
 
 def _report(args: argparse.Namespace) -> int:
-    reports = _open(args.db).report()
+    store = _open(args.db)
+    reports = store.report()
     if not reports:
         print("no records")
         return 1
@@ -48,6 +47,8 @@ def _report(args: argparse.Namespace) -> int:
             print(f"  {r.conflicts} records arrived with a number that was already in use")
         if not r.gaps and not r.conflicts:
             print("  complete")
+        if r.stream == "reading":
+            _print_pauses(*store.pauses(r.device, r.log, args.pause))
     return 0 if complete else 1
 
 
@@ -58,9 +59,20 @@ EXPLANATION = {
 }
 
 
+def _print_pauses(pauses: list[Pause], unknown: int) -> None:
+    for p in pauses:
+        reason = "device restarted" if p.restarted else "samples skipped"
+        length = timedelta(seconds=p.end - p.start)
+        print(f"  no reading from {_time(p.start)} to {_time(p.end)} ({length}), {reason}")
+    if unknown:
+        print(f"  restarts before the clock was set, pause of unknown length: {unknown}")
+
+
 def _alerts(args: argparse.Namespace) -> int:
     for device, moment, event in _open(args.db).alerts():
-        print(describe_alert(device, _time(moment), event), end="")
+        undated = f"boot {event['boot']} +{event['up_ms'] / 1000:.0f} s"
+        when = undated if moment is None else _time(moment)
+        print(describe_alert(device, when, event), end="")
     return 0
 
 
@@ -108,8 +120,15 @@ def main() -> None:
     collect.add_argument("--broker", default="localhost:1883", metavar="HOST[:PORT]")
     collect.add_argument("--client-id", default="csm-receiver", help="keep it stable between runs")
     collect.add_argument("--username", help="the password is read from CSM_MQTT_PASSWORD")
-    command(
-        "report", _report, "show missing numbers and duplicates; exit status 1 if data was lost"
+    report = command(
+        "report", _report, "show missing numbers and pauses; exit status 1 if data was lost"
+    )
+    report.add_argument(
+        "--pause",
+        type=int,
+        default=300,
+        metavar="SECONDS",
+        help="list times without a reading that are longer than this (default: %(default)s)",
     )
     command("alerts", _alerts, "list alert events")
     command("export", _export, "write all readings as CSV")
