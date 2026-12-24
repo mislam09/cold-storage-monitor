@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import csv
 import os
+import re
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -16,14 +17,22 @@ def _time(moment: int) -> str:
     return datetime.fromtimestamp(moment, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _broker(text: str) -> tuple[str, int]:
+    """Host and port. The device wants mqtt:// in front, so it is accepted here too."""
+    host, _, port = text.removeprefix("mqtt://").removesuffix("/").partition(":")
+    port = port or "1883"
+    if not re.fullmatch(r"[\w.-]+", host) or not port.isdecimal() or not 0 < int(port) < 65536:
+        raise argparse.ArgumentTypeError("expected HOST[:PORT]")
+    return host, int(port)
+
+
 def _collect(args: argparse.Namespace) -> int:
     configure_logging()
-    host, _, port = args.broker.partition(":")
     collector = Collector(Store(args.db), args.client_id)
     if args.username:
         collector.client.username_pw_set(args.username, os.environ.get("CSM_MQTT_PASSWORD"))
     with contextlib.suppress(KeyboardInterrupt):
-        collector.run(host, int(port or 1883))
+        collector.run(*args.broker)
     return 0
 
 
@@ -144,7 +153,7 @@ def main() -> None:
         return sub
 
     collect = command("collect", _collect, "receive and store records until interrupted")
-    collect.add_argument("--broker", default="localhost:1883", metavar="HOST[:PORT]")
+    collect.add_argument("--broker", type=_broker, default="localhost:1883", metavar="HOST[:PORT]")
     collect.add_argument("--client-id", default="csm-receiver", help="keep it stable between runs")
     collect.add_argument("--username", help="the password is read from CSM_MQTT_PASSWORD")
     command(

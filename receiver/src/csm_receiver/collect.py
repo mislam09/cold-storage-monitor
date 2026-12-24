@@ -37,11 +37,14 @@ class Collector:
             clean_session=False,
             manual_ack=True,
         )
+        self._unreachable = False
         self.client.on_connect = self._on_connect
+        self.client.on_connect_fail = self._on_connect_fail
         self.client.on_disconnect = self._on_disconnect
         self.client.on_message = self._on_message
 
     def run(self, host: str, port: int) -> None:
+        log.info("connecting to %s:%d", host, port)
         self.client.reconnect_delay_set(1, 30)
         self.client.connect_async(host, port)
         self.client.loop_forever(retry_first_connection=True)
@@ -50,8 +53,16 @@ class Collector:
         if reason.is_failure:
             log.error("broker refused the connection: %s", reason)
             return
+        self._unreachable = False
         log.info("connected")
         client.subscribe(TOPICS)
+
+    def _on_connect_fail(self, _client, _userdata) -> None:
+        if not self._unreachable:  # once, not at every attempt
+            log.warning(
+                "cannot reach the broker, trying again until it answers: %s", sys.exception()
+            )
+        self._unreachable = True
 
     def _on_disconnect(self, _client, _userdata, _flags, reason, _properties) -> None:
         log.warning("disconnected: %s", reason)

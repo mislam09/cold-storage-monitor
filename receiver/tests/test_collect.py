@@ -1,8 +1,11 @@
+import argparse
 import json
 import logging
+import socket
 
 import pytest
 
+from csm_receiver.cli import _broker
 from csm_receiver.collect import Collector
 from csm_receiver.store import Store
 
@@ -114,3 +117,45 @@ def test_logs_when_a_device_goes_offline(collector, caplog):
     for payload in (b"1", b"0"):
         collector._handle(f"csm/{DEVICE}/online", payload)
     assert caplog.messages == [f"{DEVICE}: online", f"{DEVICE}: offline"]
+
+
+def test_says_once_that_the_broker_cannot_be_reached(tmp_path, caplog, monkeypatch):
+    caplog.set_level(logging.INFO)
+    collector = Collector(Store(tmp_path / "readings.db"), "test")
+    attempts = []
+
+    def wait():
+        attempts.append(1)
+        if len(attempts) == 3:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(collector.client, "_reconnect_wait", wait)
+    with socket.create_server(("127.0.0.1", 0)) as unused:
+        port = unused.getsockname()[1]
+    with pytest.raises(KeyboardInterrupt):
+        collector.run("127.0.0.1", port)
+    connecting, warning = caplog.messages
+    assert connecting == f"connecting to 127.0.0.1:{port}"
+    assert warning.startswith("cannot reach the broker, trying again")
+    assert "refused" in warning
+
+
+@pytest.mark.parametrize(
+    ("text", "address"),
+    [
+        ("localhost", ("localhost", 1883)),
+        ("192.168.1.5:1884", ("192.168.1.5", 1884)),
+        ("mqtt://my-broker.example/", ("my-broker.example", 1883)),
+        ("mqtt://localhost:18512", ("localhost", 18512)),
+    ],
+)
+def test_broker_address(text, address):
+    assert _broker(text) == address
+
+
+@pytest.mark.parametrize(
+    "text", ["", ":1883", "a:b", "a:0", "a:65536", "mqtts://a", "u:p@a", "u@a"]
+)
+def test_unusable_broker_address(text):
+    with pytest.raises(argparse.ArgumentTypeError):
+        _broker(text)
