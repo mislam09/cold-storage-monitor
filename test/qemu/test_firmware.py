@@ -7,6 +7,8 @@ import tomllib
 
 import pytest
 
+import harness
+import run
 from harness import ROOT, Device, TimeServer, WireSensor, wait_until
 
 CONFIG = "interval_s=1 delay_s=5 fault_samples=2 max_rate_c_per_min=600"
@@ -295,6 +297,34 @@ def test_status_shows_the_version_of_this_release(bench):
     bench.device.power_on()
     bench.device.wait_line("console ready")
     assert bench.device.status()["version"] == project["version"]
+
+
+def test_run_puts_the_current_build_into_an_existing_flash_file(tmp_path, monkeypatch):
+    def build(content):
+        directory = tmp_path / "qemu"
+        directory.mkdir(exist_ok=True)
+        for name in ("bootloader.bin", "partitions.bin", "firmware.bin"):
+            (directory / name).write_bytes(content)
+
+    started = []
+    flash = tmp_path / "flash.bin"
+    monkeypatch.setattr(harness, "BUILD", tmp_path)
+    monkeypatch.setattr("os.execvp", lambda *command: started.append(command))
+    monkeypatch.setattr("sys.argv", ["run.py", str(flash)])
+    build(b"old")
+    run.main()
+    kept = [harness.partitions()[name][0] for name in ("nvs", "events", "readings")]
+    with flash.open("r+b") as f:
+        for offset in kept:
+            f.seek(offset)
+            f.write(b"data")
+    build(b"new")
+    run.main()
+    image = flash.read_bytes()
+    assert len(started) == 2
+    assert len(image) == harness.FLASH_SIZE
+    assert [image[offset : offset + 3] for offset in (0x1000, 0x8000, 0x10000)] == [b"new"] * 3
+    assert [image[offset : offset + 4] for offset in kept] == [b"data"] * 3
 
 
 @pytest.fixture

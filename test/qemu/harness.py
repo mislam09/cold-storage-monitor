@@ -46,15 +46,20 @@ def wait_until(condition: Callable, what: str, timeout: float):
 
 def create_flash(path: Path, environment: str) -> None:
     """Writes the flash image of a factory-new device."""
-    image = bytearray(b"\xff" * FLASH_SIZE)
-    for offset, name in (
-        (0x1000, "bootloader.bin"),
-        (0x8000, "partitions.bin"),
-        (0x10000, "firmware.bin"),
-    ):
-        data = (BUILD / environment / name).read_bytes()
-        image[offset : offset + len(data)] = data
-    path.write_bytes(image)
+    path.write_bytes(b"\xff" * FLASH_SIZE)
+    upload(path, environment)
+
+
+def upload(path: Path, environment: str) -> None:
+    """Replaces the firmware. Settings and logs stay, as after a real upload."""
+    with path.open("r+b") as f:
+        for offset, name in (
+            (0x1000, "bootloader.bin"),
+            (0x8000, "partitions.bin"),
+            (0x10000, "firmware.bin"),
+        ):
+            f.seek(offset)
+            f.write((BUILD / environment / name).read_bytes())
 
 
 def qemu_command(flash: Path) -> list[str]:

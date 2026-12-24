@@ -23,7 +23,7 @@ line-length = 100
 select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["csm_receiver", "harness"]
+known-first-party = ["csm_receiver", "harness", "run"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
