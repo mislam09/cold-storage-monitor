@@ -82,6 +82,20 @@ void test_outage_length_counts_if_the_clock_was_known() {
     TEST_ASSERT_FALSE(unknown.d->monitor.alerts().active(Condition::kHigh));
 }
 
+void test_outage_does_not_count_if_the_first_reading_comes_before_the_clock() {
+    // The order in the firmware: it samples at once and starts the network last.
+    Rig r(3600);
+    r.d->monitor.on_time_sync(1000, kEpochMs);
+    r.minutes(2, 9000);
+    r.restart();
+    r.minutes(1, 9000);
+    r.d->monitor.on_time_sync(61000, kEpochMs + 2 * 3600 * 1000);
+    r.minutes(58, 9000);
+    TEST_ASSERT_FALSE(r.d->monitor.alerts().active(Condition::kHigh));
+    r.minutes(1, 9000);  // 1 minute before the restart, 59 after it
+    TEST_ASSERT_TRUE(r.d->monitor.alerts().active(Condition::kHigh));
+}
+
 void test_reading_without_its_event_is_made_good_at_restart() {
     Rig r(0);
     r.minutes(1, 4000);
@@ -319,6 +333,7 @@ int main() {
     RUN_TEST(test_active_alert_survives_restart_and_is_not_raised_again);
     RUN_TEST(test_pending_excursion_continues_across_restarts);
     RUN_TEST(test_outage_length_counts_if_the_clock_was_known);
+    RUN_TEST(test_outage_does_not_count_if_the_first_reading_comes_before_the_clock);
     RUN_TEST(test_reading_without_its_event_is_made_good_at_restart);
     RUN_TEST(test_replay_is_bounded);
     RUN_TEST(test_losing_the_readings_partition_keeps_the_alert);

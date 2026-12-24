@@ -21,9 +21,10 @@ state change and its notification are therefore one flash write. No power cut ca
 separate them, so an alert is neither lost nor raised twice.
 
 After a restart the device takes the state from the newest event and evaluates
-the readings stored after it again. If the power was off, the time in between
-counts towards the alert delay when both readings have clock time. If they do
-not, only the time since the restart counts.
+the readings stored after it again. The time between the last reading before the
+restart and the first one after it does not count towards the alert delay. The code
+would count it if both readings had clock time, but the firmware takes its first
+reading at once and starts the network last, so that reading never has it.
 
 An event also contains the limits, the alert delay and the interval that hold from
 then on. Readings are evaluated again under the rules under which they were taken,
