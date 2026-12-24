@@ -181,6 +181,9 @@ tasks, and what happens when each queue is full.
 - Recovery of readings that the broker lost needs `csm-receiver collect`, or another
   client that sends the same request. It starts after the second status message,
   which takes one to two minutes.
+- Update all receivers to 0.11.0 before the devices. An older receiver reports events
+  that an updated device sends again as records with a number that was already in use,
+  and this stays in its database.
 - There is no battery. While the power is off nothing is measured. `report` lists
   such pauses if they are longer than one and a half sampling intervals. If it does not
   know the interval, for example because the events of that time are overwritten, it says
