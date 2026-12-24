@@ -3,10 +3,11 @@
 import json
 import subprocess
 import time
+import tomllib
 
 import pytest
 
-from harness import Device, TimeServer, WireSensor, wait_until
+from harness import ROOT, Device, TimeServer, WireSensor, wait_until
 
 CONFIG = "interval_s=1 delay_s=5 fault_samples=2 max_rate_c_per_min=600"
 
@@ -283,6 +284,13 @@ def test_configuration_over_mqtt(bench):
     bench.device.power_on()
     bench.device.wait_line("console ready")
     assert "high_c=3.500 low_c=1.000" in bench.device.command("config", "high_c=")
+
+
+def test_status_shows_the_version_of_this_release(bench):
+    project = tomllib.loads((ROOT / "receiver" / "pyproject.toml").read_text())["project"]
+    bench.device.power_on()
+    bench.device.wait_line("console ready")
+    assert bench.device.status()["version"] == project["version"]
 
 
 @pytest.fixture
