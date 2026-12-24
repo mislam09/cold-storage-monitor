@@ -363,6 +363,9 @@ def test_messages_that_are_no_records_are_refused(store, payload):
         {"temp_c": float("nan")},
         {"temp_c": None},
         {"fault": "no_device"},
+        {"sim": None},
+        {"sim": "yes"},
+        {"sim": 10**400},
     ],
 )
 def test_readings_with_unusable_fields_are_refused(store, change):

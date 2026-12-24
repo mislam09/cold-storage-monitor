@@ -479,6 +479,8 @@ def _log_id(body: dict, name: str = "log") -> str:
 def _check_content(stream: str, body: dict) -> None:
     if "ts" in body:
         _integer(body, "ts")
+    if not isinstance(body.get("sim", False), bool):
+        raise InvalidRecord("sim is not valid")
     is_alert = stream == "event" and body.get("type") == "alert"
     for name in ("temp_c", "high_c", "high_peak_c", "low_c", "low_peak_c", "hysteresis_c"):
         value = body.get(name, 0)
