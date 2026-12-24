@@ -330,7 +330,8 @@ class Store:
             while changes and changes[0][0] < seq:
                 interval = changes.popleft()[1]
             longest = interval
-            while changes and changes[0][0] == seq:
+            # Another event between two changes after this reading has a lower number.
+            while changes and changes[0][0] <= seq:
                 interval = changes.popleft()[1]
                 longest = max(longest, interval)
             if next_seq != seq + 1:

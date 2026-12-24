@@ -297,6 +297,17 @@ def test_the_configured_interval_is_not_a_pause(store):
     assert store.pauses(DEVICE, "aa") == ([], 0)
 
 
+def test_a_time_event_between_two_changes_does_not_hide_the_new_interval(store):
+    # All three after number 2: another limit, the clock is set, 40 s instead of 15 s.
+    store.add(DEVICE, "event", config_event(1, after=0, interval_s=15))
+    store.add(DEVICE, "event", config_event(2, after=2, interval_s=15))
+    store.add(DEVICE, "event", time_event(3, 1, 16_000, 1790000000, after=2, interval_s=15))
+    store.add(DEVICE, "event", config_event(4, after=2, interval_s=40))
+    for seq, second in enumerate((0, 15, 55, 95), start=1):
+        store.add(DEVICE, "reading", reading(seq, up_ms=1000 * second + 5))
+    assert store.pauses(DEVICE, "aa") == ([], 0)
+
+
 def test_missing_numbers_are_not_skipped_samples(store):
     store.add(DEVICE, "event", config_event(1, after=0, interval_s=60))
     store.add(DEVICE, "reading", reading(1, up_ms=1000))
