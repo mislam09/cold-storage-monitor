@@ -51,8 +51,12 @@ def _report(args: argparse.Namespace) -> int:
         if r.conflicts:
             complete = False
             print(f"  {r.conflicts} records arrived with a number that was already in use")
+        silent_s = store.silent_for(r.device, r.log) if r.stream == "reading" else None
         if not r.gaps and not r.conflicts:
-            print("  complete")
+            print("  complete" if silent_s is None else f"  complete up to number {r.last}")
+        if silent_s is not None:
+            complete = False
+            print(f"  nothing received for {timedelta(seconds=silent_s)}")
         if r.stream == "reading":
             _print_pauses(*store.pauses(r.device, r.log))
             _print_unknown_interval(r, store.interval_known_from(r.device, r.log))
@@ -143,7 +147,11 @@ def main() -> None:
     collect.add_argument("--broker", default="localhost:1883", metavar="HOST[:PORT]")
     collect.add_argument("--client-id", default="csm-receiver", help="keep it stable between runs")
     collect.add_argument("--username", help="the password is read from CSM_MQTT_PASSWORD")
-    command("report", _report, "show missing numbers and pauses; exit status 1 if data was lost")
+    command(
+        "report",
+        _report,
+        "show missing numbers and pauses; exit status 1 if data was lost or readings stay away",
+    )
     command("alerts", _alerts, "list alerts and changes of the limits")
     command("export", _export, "write all readings as CSV")
 

@@ -18,6 +18,7 @@ from pathlib import Path
 
 MAX_INTERVAL_S = 3600  # that the firmware accepts
 PAUSE_INTERVALS = 1.5  # two readings that are further apart have a pause between them
+OVERDUE_MARGIN_S = 30  # for delivery, before a reading that does not arrive is reported
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS record (
@@ -346,6 +347,24 @@ class Store:
             if seconds > PAUSE_INTERVALS * longest:
                 pauses.append(Pause(seq, start, round(seconds), boot != next_boot))
         return pauses, unknown
+
+    def silent_for(self, device: str, log: str) -> int | None:
+        """Seconds since the last reading arrived, if the next one is overdue.
+
+        None for all logs of a device except the one that received a reading last.
+        """
+        newest, received_at = self._db.execute(
+            "SELECT log, received_at FROM record WHERE device = ? AND stream = 'reading'"
+            " ORDER BY received_at DESC LIMIT 1",
+            (device,),
+        ).fetchone() or (None, 0)
+        if newest != log:
+            return None
+        intervals = self._intervals(device, log)
+        interval = intervals[-1][1] if intervals else MAX_INTERVAL_S
+        seconds = time.time() - received_at
+        overdue = seconds > PAUSE_INTERVALS * interval + OVERDUE_MARGIN_S
+        return round(seconds) if overdue else None
 
     def interval_known_from(self, device: str, log: str) -> int | None:
         """The first reading after which `pauses` knows the interval."""

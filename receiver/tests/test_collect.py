@@ -1,4 +1,5 @@
 import json
+import logging
 
 import pytest
 
@@ -106,3 +107,10 @@ def test_does_not_ask_again_for_what_the_device_cannot_read(collector):
     for _ in range(2):
         status(collector, following=10, undelivered_from=10)
     assert [p[1] for p in collector.client.published] == ["reading aa 5-8"]
+
+
+def test_logs_when_a_device_goes_offline(collector, caplog):
+    caplog.set_level(logging.INFO)
+    for payload in (b"1", b"0"):
+        collector._handle(f"csm/{DEVICE}/online", payload)
+    assert caplog.messages == [f"{DEVICE}: online", f"{DEVICE}: offline"]

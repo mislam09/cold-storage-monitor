@@ -15,6 +15,7 @@ TOPICS = [
     ("csm/+/event", 1),
     ("csm/+/status", 0),
     ("csm/+/unreadable", 0),
+    ("csm/+/online", 0),
 ]
 MAX_RANGES = 8  # that the firmware accepts in one request
 
@@ -65,6 +66,13 @@ class Collector:
             if stream == "status":
                 for stream_name, record_log in self._store.update_status(device, payload):
                     self._recover(device, stream_name, record_log)
+                return
+            if stream == "online":
+                # The broker sends "0" for a device that has gone without a word.
+                if payload == b"1":
+                    log.info("%s: online", device)
+                else:
+                    log.warning("%s: offline", device)
                 return
             if stream == "unreadable":
                 self._store.mark_unreadable(device, payload)

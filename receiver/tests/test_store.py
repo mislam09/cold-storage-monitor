@@ -288,6 +288,50 @@ def test_report_says_where_it_cannot_judge_pauses(store, monkeypatch, capsys, tm
     assert note not in report()
 
 
+def test_report_says_that_a_device_has_gone_silent(store, monkeypatch, capsys, tmp_path):
+    now = 1790000000.0
+    monkeypatch.setattr("time.time", lambda: now)
+
+    def report():
+        monkeypatch.setattr(sys, "argv", ["csm-receiver", "report", "--db", str(tmp_path / "t.db")])
+        with pytest.raises(SystemExit) as end:
+            cli.main()
+        return end.value.code, capsys.readouterr().out
+
+    store.add(DEVICE, "event", config_event(1, after=0, interval_s=60))
+    store.add(DEVICE, "reading", reading(1))
+    now += 120  # the next one may be on its way
+    code, text = report()
+    assert (code, "nothing received" in text) == (0, False)
+    now += 1
+    code, text = report()
+    assert code == 1
+    assert "complete up to number 1\n  nothing received for 0:02:01\n" in text
+
+    # Other devices and a log that was replaced do not matter.
+    store.add("csm-2", "reading", reading(1))
+    assert report()[1].count("nothing received") == 1
+    store.add(DEVICE, "reading", reading(1, log="bb"))
+    code, text = report()
+    assert (code, "nothing received" in text) == (0, False)
+    # Without a known interval it can be the longest one.
+    now += 5430
+    assert report()[0] == 0
+    now += 1
+    assert report()[1].count("nothing received for 1:30:31") == 2
+
+
+def test_silence_is_judged_by_the_newest_interval(store, monkeypatch):
+    now = 1790000000.0
+    monkeypatch.setattr("time.time", lambda: now)
+    store.add(DEVICE, "event", config_event(1, after=0, interval_s=2))
+    store.add(DEVICE, "reading", reading(1))
+    now += 100
+    assert store.silent_for(DEVICE, "aa") == 100
+    store.add(DEVICE, "event", config_event(2, after=1, interval_s=600))
+    assert store.silent_for(DEVICE, "aa") is None
+
+
 def test_the_configured_interval_is_not_a_pause(store):
     # 600 s, then 10 s from number 3 on, then 600 s again after number 5.
     for seq, (after, interval_s) in enumerate(((0, 600), (3, 10), (5, 600)), start=1):
