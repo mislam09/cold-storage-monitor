@@ -94,7 +94,9 @@ void ConsoleTask::execute(char* line) {
         std::puts(text);
     } else if (is("set")) {
         char error[96];
-        if (config_.apply(rest, error, sizeof error)) {
+        const bool ok = config_.apply(rest, error, sizeof error);
+        comms_.on_config_changed();  // also if it is in use, but could not be saved
+        if (ok) {
             std::puts("ok");
         } else {
             std::printf("error: %s\n", error);

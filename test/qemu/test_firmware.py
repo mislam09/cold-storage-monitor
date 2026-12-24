@@ -280,10 +280,14 @@ def test_configuration_over_mqtt(bench):
     assert state()["rejected"] == "low_c must be below high_c"
     assert "high_c=3.500 low_c=1.000" in state()["active"]
 
+    # A change on the console shows up there too.
+    bench.device.command("set high_c=3.6")
+    wait_until(lambda: "high_c=3.600" in state()["active"], "the limit from the console", 10)
+
     bench.device.kill()
     bench.device.power_on()
     bench.device.wait_line("console ready")
-    assert "high_c=3.500 low_c=1.000" in bench.device.command("config", "high_c=")
+    assert "high_c=3.600 low_c=1.000" in bench.device.command("config", "high_c=")
 
 
 def test_status_shows_the_version_of_this_release(bench):

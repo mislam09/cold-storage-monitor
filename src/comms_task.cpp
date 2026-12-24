@@ -63,6 +63,7 @@ size_t CommsTask::status(char* out, size_t size) {
 }
 
 void CommsTask::handle_config() {
+    if (config_changed_.exchange(false)) publish_config_state(nullptr);
     ConfigText text;
     if (!transport_.take_config(text)) return;
     char error[96];

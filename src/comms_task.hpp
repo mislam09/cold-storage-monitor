@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+
 #include "coldcore/uplink.hpp"
 #include "config_service.hpp"
 #include "mqtt_transport.hpp"
@@ -26,6 +28,9 @@ public:
     // Renders the same document that is published. For the serial console.
     size_t status(char* out, size_t size);
 
+    // The configuration was changed by another task. Publishes the new one.
+    void on_config_changed() { config_changed_ = true; }
+
 private:
     void run();
     void handle_config();
@@ -38,5 +43,6 @@ private:
     StaticTask<kStackBytes> storage_;
     TaskHandle_t task_ = nullptr;
     TaskHandle_t console_ = nullptr;
+    std::atomic<bool> config_changed_{false};
     char buffer_[kStatusMax];
 };
