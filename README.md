@@ -88,14 +88,40 @@ In terminal 3, type into the firmware's console:
 broker mqtt://10.0.2.2
 set interval_s=2 delay_s=10
 restart
+```
+
+Wait for the line `comms: connected`. What is typed during the restart is lost. Then
+enter these one at a time and watch terminal 2:
+
+```
 sim temp 9
 sim fault open
 sim fault none
 status
 ```
 
+The high alert comes up to half a minute after `sim temp 9`, the sensor alert a few
+seconds after `sim fault open`.
+
 Stop mosquitto or press Ctrl-C in terminal 3 at any moment, start it again, and
-look at `uv run --project receiver csm-receiver report`.
+look at `uv run --project receiver csm-receiver report`. The settings and readings
+are in `flash.bin`. Delete that file to start with a new device.
+
+## Install the receiver
+
+Each [release](https://github.com/mislam09/cold-storage-monitor/releases/latest) has
+the receiver as a wheel. This puts the command `csm-receiver` on your path:
+
+```sh
+uv tool install <URL of the .whl file>
+csm-receiver collect --broker <host>    # receive and store until interrupted
+csm-receiver report                     # gaps, pauses, devices that went silent
+csm-receiver alerts                     # alerts and changes of the limits
+csm-receiver export > readings.csv      # all readings as CSV
+```
+
+All of them use `readings.db` in the current directory unless `--db` names another
+file.
 
 ## Run it on an ESP32
 
@@ -184,6 +210,13 @@ tasks, and what happens when each queue is full.
 - Update all receivers to 0.11.0 before the devices. An older receiver reports events
   that an updated device sends again as records with a number that was already in use,
   and this stays in its database.
+- `report` says `nothing received for ...` and ends with exit status 1 if the last
+  reading of a device came more than one and a half intervals and 30 seconds ago. It
+  cannot tell whether the device, the network, the broker or `collect` is at fault. It
+  goes on doing so for a device that you no longer use.
+- Nothing between the last reading before a restart and the first one after it counts
+  towards `delay_s`, however long the power was off. A device that restarts more often
+  than it samples raises no high or low alert, unless `delay_s` is 0.
 - There is no battery. While the power is off nothing is measured. `report` lists
   such pauses if they are longer than one and a half sampling intervals. If it does not
   know the interval, for example because the events of that time are overwritten, it says
@@ -246,7 +279,7 @@ Production image, `pio run -e esp32`:
 
 | | |
 | --- | --- |
-| Flash | 889,431 bytes, 57 % of the 1.5 MB application partition |
+| Flash | 889,555 bytes, 57 % of the 1.5 MB application partition |
 | RAM, static | 64,184 bytes, including task stacks and log tables |
 
 `qemu` image, `uv run --project receiver test/qemu/measure.py`:
